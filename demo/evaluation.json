@@ -1,0 +1,50 @@
+[
+  {
+    "transcript": "The patient reports right ankle pain.",
+    "expected": [{"kind": "finding", "label": "right ankle pain", "assertion": "reported"}],
+    "terms": ["ankle pain"]
+  },
+  {
+    "transcript": "The patient denies abdominal pain.",
+    "expected": [{"kind": "finding", "label": "abdominal pain", "assertion": "negated"}],
+    "terms": ["denies", "abdominal pain"]
+  },
+  {
+    "transcript": "A dressing was applied at 16:20.",
+    "expected": [{"kind": "procedure", "label": "dressing", "assertion": "completed", "time": "16:20"}],
+    "terms": ["dressing", "applied"]
+  },
+  {
+    "transcript": "The heart rate was 86 beats per minute.",
+    "expected": [{"kind": "vital", "label": "Heart Rate", "assertion": "reported",
+                  "value": "86", "unit": "beats per minute"}],
+    "terms": ["heart rate", "beats per minute"]
+  },
+  {
+    "transcript": "The temperature was 37 degrees Celsius.",
+    "expected": [{"kind": "vital", "label": "Temperature", "assertion": "reported", "value": "37", "unit": "Celsius"}],
+    "terms": ["temperature", "Celsius"]
+  },
+  {
+    "transcript": "The report states morphine was administered, 4 milligrams intravenously.",
+    "expected": [{"kind": "medication", "label": "morphine", "assertion": "completed",
+                  "dose": "4", "dose_unit": "mg", "route": "intravenously"}],
+    "terms": ["morphine", "milligrams", "intravenously"]
+  },
+  {
+    "transcript": "The patient previously received ibuprofen yesterday.",
+    "expected": [{"kind": "medication", "label": "ibuprofen", "assertion": "historical"}],
+    "terms": ["ibuprofen", "yesterday"]
+  },
+  {
+    "transcript": "The team planned a cervical collar but has not placed it.",
+    "expected": [{"kind": "procedure", "label": "cervical collar", "assertion": "planned"}],
+    "terms": ["cervical collar", "planned"]
+  },
+  {
+    "transcript": "Five minutes later the patient reports nausea.",
+    "reference_clock": "13:15",
+    "expected": [{"kind": "finding", "label": "nausea", "assertion": "reported", "time": "13:20", "relative": true}],
+    "terms": ["nausea"]
+  }
+]

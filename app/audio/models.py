@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import io
+import os
+import site
+import sys
+import time
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from app.settings import Settings, offline_environment
+
+RATE = 16000
+VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
+_dll_directories = []
+
+
+def configure_cuda_dlls() -> None:
+    if sys.platform != "win32" or _dll_directories:
+        return
+    locations = [Path(sys.prefix) / "Lib" / "site-packages", *(Path(p) for p in site.getsitepackages())]
+    if getattr(sys, "frozen", False):
+        locations.insert(0, Path(sys._MEIPASS))
+    directories = {
+        dll.parent for location in locations
+        for dll in (location / "nvidia").glob("*/*/*.dll")
+    }
+    for directory in sorted(directories):
+        _dll_directories.append(os.add_dll_directory(str(directory)))
+    if directories:
+        # CTranslate2 loads several CUDA DLLs by name at inference time.
+        os.environ["PATH"] = os.pathsep.join([*(str(p) for p in sorted(directories)), os.environ.get("PATH", "")])
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str
+    segments: tuple[dict, ...]
+    elapsed_ms: int
+    device: str
+
+
+class Whisper:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        offline_environment()
+        configure_cuda_dlls()
+        weight = settings.asset("asr/whisper-large-v3-turbo/model.bin")
+        settings.asset("asr/whisper-large-v3-turbo/tokenizer.json")
+        self.path = weight.parent
+        self.fallback_reason = None
+        if settings.asr_device == "cpu":
+            self._load("cpu", "int8")
+            return
+        try:
+            self._load("cuda", settings.compute)
+        except (RuntimeError, ValueError, OSError) as error:
+            if settings.asr_device == "cuda":
+                raise
+            self.fallback_reason = str(error)
+            self._load("cpu", "int8")
+
+    def _load(self, device: str, compute: str) -> None:
+        from faster_whisper import WhisperModel
+
+        self.model = WhisperModel(str(self.path), device=device, compute_type=compute,
+                                  cpu_threads=4, num_workers=1, local_files_only=True)
+        self.device, self.compute = device, compute
+
+    def transcribe(self, pcm: np.ndarray) -> Transcript:
+        started = time.perf_counter()
+        samples = pcm.astype(np.float32) / 32768.0 if pcm.dtype == np.int16 else pcm.astype(np.float32)
+        try:
+            segments = self._decode(samples)
+        except (RuntimeError, ValueError, OSError) as error:
+            if self.device != "cuda" or self.settings.asr_device != "auto":
+                raise
+            self.fallback_reason = str(error)
+            del self.model
+            self._load("cpu", "int8")
+            segments = self._decode(samples)
+        return Transcript(" ".join(segment["text"] for segment in segments), segments,
+                          round((time.perf_counter() - started) * 1000), f"{self.device} / {self.compute}")
+
+    def _decode(self, samples: np.ndarray) -> tuple[dict, ...]:
+        segments, _ = self.model.transcribe(samples, language="en", beam_size=3, vad_filter=False,
+                                            condition_on_previous_text=False)
+        return tuple({"start_seconds": float(segment.start), "end_seconds": float(segment.end), "text": segment.text.strip()}
+                     for segment in segments if segment.text.strip())
+
+
+class Piper:
+    def __init__(self, settings: Settings):
+        from piper_tts import PiperVoice
+
+        self.voice = PiperVoice.load(str(settings.asset(VOICE)), config_path=str(settings.asset(VOICE + ".json")))
+
+    def wave_bytes(self, text: str) -> bytes:
+        output = io.BytesIO()
+        with wave.open(output, "wb") as wav:
+            self.voice.synthesize_wav(text, wav)
+        return output.getvalue()
+
+    def speak(self, text: str) -> None:
+        import winsound
+
+        winsound.PlaySound(self.wave_bytes(text), winsound.SND_MEMORY)
+
+    def sample(self, text: str) -> np.ndarray:
+        from scipy.signal import resample_poly
+        from math import gcd
+
+        with wave.open(io.BytesIO(self.wave_bytes(text)), "rb") as wav:
+            rate = wav.getframerate()
+            pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+        divisor = gcd(rate, RATE)
+        return np.clip(resample_poly(pcm.astype(np.float32), RATE // divisor, rate // divisor),
+                       -32768, 32767).astype(np.int16)
+
+
+class WakeWord:
+    def __init__(self, settings: Settings):
+        from openwakeword.model import Model
+
+        self.threshold = settings.wake_threshold
+        self.model = Model(
+            wakeword_models=[str(settings.asset(f"wakeword/{settings.wake_model}"))],
+            inference_framework="onnx", ncpu=1,
+            melspec_model_path=str(settings.asset("wakeword/melspectrogram.onnx")),
+            embedding_model_path=str(settings.asset("wakeword/embedding_model.onnx")),
+        )
+
+    def reset(self) -> None:
+        self.model.reset()
+
+    def score(self, pcm: np.ndarray) -> float:
+        return float(max(self.model.predict(pcm).values(), default=0.0))
+
+
+class Silero:
+    frame_size = 512
+
+    def __init__(self, settings: Settings):
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        options.inter_op_num_threads = options.intra_op_num_threads = 1
+        self.model = ort.InferenceSession(str(settings.asset("vad/silero_vad.onnx")),
+                                          sess_options=options, providers=["CPUExecutionProvider"])
+        if {item.name for item in self.model.get_inputs()} != {"input", "h", "c", "sr"}:
+            raise ValueError("Unsupported input signature for the local Silero model")
+        if [item.name for item in self.model.get_outputs()] != ["output", "hn", "cn"]:
+            raise ValueError("Unsupported output signature for the local Silero model")
+        self.reset()
+
+    def reset(self) -> None:
+        self.hidden = np.zeros((2, 1, 64), dtype=np.float32)
+        self.cell = np.zeros((2, 1, 64), dtype=np.float32)
+
+    def score(self, pcm: np.ndarray) -> float:
+        samples = pcm.reshape(1, -1).astype(np.float32) / 32768.0
+        probability, self.hidden, self.cell = self.model.run(
+            None, {"input": samples, "h": self.hidden, "c": self.cell, "sr": np.array(RATE, dtype=np.int64)})
+        return float(probability.item())
