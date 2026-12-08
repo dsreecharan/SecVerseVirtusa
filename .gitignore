@@ -1,0 +1,39 @@
+# Local AI models and caches
+/models/
+/.cache/
+*.safetensors
+
+# Python environments and build output
+/.venv/
+/venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+/build/
+/dist/
+*.egg-info/
+
+# Runtime data, recordings, and generated reports
+/data/
+/recordings/
+/reports/
+/exports/
+/logs/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+
+# Local credentials and keys
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
