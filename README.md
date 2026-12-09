@@ -34,16 +34,9 @@ SecVerse turns spoken prehospital observations into a structured, reviewable han
   <sub>Native Windows desktop after a synthetic transport scenario. The timeline shows the original entry, its confirmed correction, and the stated and relative event times.</sub>
 </p>
 
-```mermaid
-flowchart LR
-    A["Listen<br/>Wake word &amp; speech detection"] --> B["Extract<br/>Whisper &amp; four clinical models"]
-    B --> C["Verify<br/>Read back, correct, confirm"]
-    C --> D["Export<br/>PDF, JSON &amp; FHIR-lite"]
-    classDef stage fill:#142536,stroke:#4a6a7c,color:#f1f7fa,stroke-width:1px;
-    classDef review fill:#103430,stroke:#55bda9,color:#f1f7fa,stroke-width:2px;
-    class A,B,D stage;
-    class C review;
-```
+<p align="center">
+  <img src="assets/readme/secverse-workflow.png" alt="SecVerse workflow. Listen with wake-word and speech detection, extract with Whisper and four clinical models, verify by readback and correction, then export PDF, JSON, and FHIR-lite." width="100%">
+</p>
 
 | In the field | In the record |
 | --- | --- |
