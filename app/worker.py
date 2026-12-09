@@ -48,6 +48,7 @@ class Worker(QThread):
         self.last_problem = ""
         self.print_in_progress = False
         self.pending_voice = ""
+        self.pending_review = None
         self.coalesced_voice = False
         self.repeat_after_loss = False
 
@@ -103,6 +104,8 @@ class Worker(QThread):
                 if not self.listen:
                     self.close_capture()
                     self.pending_voice = ""
+                    self.pending_review = None
+                    self.service.encounters.mark_readback_delivered(None)
                     self.level.emit(0)
                     self.state.emit("Microphone off")
             elif operation == "listen":
@@ -254,14 +257,13 @@ class Worker(QThread):
                     self.print_in_progress = True
                     if self.capture:
                         self.capture.stop_buffering()
-                        self.capture.clear()
                     self.state.emit("Printing · microphone paused")
                     self.print_report.emit(str(export.folder / "handover.pdf"))
                     return
                 reply_text = f"{reply.text} Handover report generated. {export.status.replace('/', ', ')}."
             else:
                 reply_text = reply.text
-            self.speak(reply_text, play=source == "microphone")
+            self.speak(reply_text, play=source == "microphone", review_target=reply.review_target)
         except Exception as error:
             self.problem.emit(f"{type(error).__name__}: {error}")
             self.speak("SecVerse could not finish that action. Check the encounter before trying again.",
@@ -275,11 +277,12 @@ class Worker(QThread):
             elif not self.listen:
                 self.state.emit("Microphone off")
 
-    def speak(self, text: str, play: bool = True) -> None:
+    def speak(self, text: str, play: bool = True, review_target: tuple[str, int] | None = None) -> None:
         self.response.emit(text)
         if text and play:
             self.coalesced_voice = self.coalesced_voice or bool(self.pending_voice)
             self.pending_voice = text
+            self.pending_review = review_target
 
     def play_when_idle(self) -> None:
         if not self.pending_voice or self.print_in_progress or self.segmenter.started:
@@ -287,17 +290,21 @@ class Worker(QThread):
         if self.capture and not self.capture.suspend_for_playback():
             return
         text = self.pending_voice
+        review_target = self.pending_review
         if self.repeat_after_loss and not text.startswith("Audio interrupted."):
             text = "Audio was interrupted. Please repeat the affected utterance. " + text
         if self.coalesced_voice:
             text = "Additional input was processed. " + text
         self.pending_voice = ""
+        self.pending_review = None
         self.coalesced_voice = False
         self.repeat_after_loss = False
         self.state.emit("Speaking · microphone paused")
         try:
             self.service.piper.speak(text)
             self.stop.wait(0.25)
+            if review_target:
+                self.service.encounters.mark_readback_delivered(review_target)
         except RuntimeError as error:
             self.problem.emit(f"Speaker playback: {error}")
         finally:

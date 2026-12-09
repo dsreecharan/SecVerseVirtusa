@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app.audio.readback import speech_form
+from app.clinical.events import extract_events
+from app.clinical.medication import medication_fields
+from app.clinical.models import Entity
+from app.encounters import Encounters
+from app.reporting import generate, validate_fhir_lite, verify_export
+from app.retention import expired_exports
+from app.storage import Store
+
+
+@pytest.fixture
+def workflow(tmp_path):
+    item = Encounters(Store(tmp_path), lambda _: [])
+    item.start()
+    return item
+
+
+@pytest.mark.parametrize("statement, expected", [
+    (".05mg", {"dose": "0.05", "dose_unit": "mg"}),
+    ("fentanyl.025MG", {"dose": "0.025", "dose_unit": "mg"}),
+    ("point zero five grams", {"dose": "0.05", "dose_unit": "g"}),
+    ("one half milligram", {"dose": "0.5", "dose_unit": "mg"}),
+    ("one third milligram", {"dose": "1/3", "dose_unit": "mg"}),
+    ("1/2mg", {"dose": "0.5", "dose_unit": "mg"}),
+    ("1/0 mg", {}),
+    ("twenty-five micrograms", {"dose": "25", "dose_unit": "mcg"}),
+    ("5 IU", {"dose": "5", "dose_unit": "IU"}),
+    ("five or fifty mg", {}),
+    ("2-4 mg", {}),
+    ("minus 5 mg", {}),
+    ("-5 mg", {}),
+    ("5 mg/dL", {}),
+    ("2 mL", {"volume": "2", "volume_unit": "mL"}),
+    ("5 milligrams per 2 mL", {"concentration": "5", "concentration_unit": "mg/mL", "concentration_denominator": "2"}),
+    ("dose 4 mg, volume 2 mL, concentration 2 mg per mL", {
+        "dose": "4", "dose_unit": "mg", "volume": "2", "volume_unit": "mL",
+        "concentration": "2", "concentration_unit": "mg/mL",
+    }),
+])
+def test_stated_medication_quantities_are_dimensionally_distinct(statement, expected):
+    assert medication_fields(statement) == expected
+
+
+def test_rxnorm_brand_relationship_preserves_original_identity_and_route():
+    recorded, = extract_events("Narcan 2mg was delivered via the nose.", [])
+    assert recorded["label"] == "naloxone"
+    assert recorded["medication_identity"] == {
+        "original": "Narcan", "candidate": "naloxone", "method": "RxNorm brand relationship",
+    }
+    assert recorded["fields"] == {"dose": "2", "dose_unit": "mg", "route": "via the nose"}
+    assert recorded["normalized_route"] == "intranasal"
+
+
+def test_unknown_ner_medication_stays_unresolved_until_explicitly_named(workflow):
+    text = "Ondincetron 2 mg was given orally."
+    workflow.extract = lambda _: [Entity("medication", "DRUG_NAME", "Ondincetron", 0, 11, "test", "test")]
+    workflow.handle(text)
+    initial = workflow.active()["events"][-1]
+    assert initial["medication_identity"]["candidate"] is None
+    assert "medication identity" in initial["unresolved"]
+    workflow.handle("Confirm that entry.")
+    assert workflow.active()["events"][-1]["verification"] == "pending"
+    workflow.handle("The medication was ondansetron.")
+    workflow.handle("Confirm that entry.")
+    prior, replacement = workflow.active()["events"]
+    assert prior["label"] == "Ondincetron" and prior["verification"] == "superseded"
+    assert replacement["label"] == "ondansetron" and replacement["verification"] == "confirmed"
+
+
+def test_two_clinical_clocks_and_different_medication_routes():
+    first, second = extract_events(
+        "At 14:10 atropine 1 mg was given intravenously and at 14:15 ketamine 2 mg was given intramuscularly.", [])
+    assert (first["label"], first["clinical_time"], first["normalized_route"]) == ("atropine", "14:10", "intravenous")
+    assert (second["label"], second["clinical_time"], second["normalized_route"]) == ("ketamine", "14:15", "intramuscular")
+
+
+def test_scope_and_unknown_readings():
+    terms = ("Nitroglycerin was withheld. Paramedic observed wheezing. "
+             "Blood pressure was unavailable. Glucose is 5 or 15 mmol/L. "
+             "Blood glucose is 67 milligrams per deciliter.")
+    rows = extract_events(terms, [])
+    assert [item["assertion"] for item in rows] == ["withheld", "observed", "unknown", "reported", "reported"]
+    assert rows[3]["fields"] == {}
+    assert rows[4]["fields"] == {"value": "67", "unit": "mg/dL"}
+
+
+def test_considered_medication_and_numeric_model_predicts_no_extra_drug():
+    text = "At 13:11, ondansetron was considered, but aspirin 4 mg was given orally."
+    start = text.index("11")
+    result = extract_events(text, [Entity("medication", "DRUG_NAME", "11", start, start + 2, "test", "test")])
+    assert [(row["label"], row["assertion"]) for row in result] == [("ondansetron", "planned"), ("aspirin", "completed")]
+
+
+def test_possessive_summary_command_stays_out_of_the_record(workflow):
+    reply = workflow.handle("Give me the patient's summary.")
+    assert "entries await verification." in reply.text
+    assert workflow.active()["events"] == []
+
+
+def test_microphone_confirmation_is_bound_to_delivered_version(workflow):
+    earlier = "2000-01-01T00:00:00+00:00"
+    future = "2099-01-01T00:00:00+00:00"
+    old = workflow.handle("Aspirin 2mg was given orally.")
+    workflow.mark_readback_delivered(old.review_target)
+    new = workflow.handle("Correction, the dose was 3 milligrams.")
+    workflow.handle("Confirm.", {"source": "microphone", "captured_at": future})
+    assert workflow.active()["events"][-1]["verification"] == "pending"
+    workflow.mark_readback_delivered(new.review_target)
+    workflow.handle("Confirm.", {"source": "microphone", "captured_at": earlier})
+    assert workflow.active()["events"][-1]["verification"] == "pending"
+    workflow.handle("Confirm.", {"source": "microphone", "captured_at": future})
+    assert workflow.active()["events"][-1]["verification"] == "confirmed"
+
+
+def test_close_rejects_buffered_confirmation_and_requires_fresh_prompt(workflow):
+    reply = workflow.handle("Close encounter.")
+    workflow.mark_readback_delivered(reply.review_target)
+    assert workflow.handle("Confirm close.", {"source": "microphone", "captured_at": "2000"}).operation is None
+    assert workflow.active()["status"] == "active"
+    assert workflow.handle("Confirm close.", {"source": "microphone", "captured_at": "2099"}).operation == "closed"
+
+
+def test_readback_formats_without_changing_the_stored_text():
+    original = "Pain medication 0.05 mg, blood pressure 120/80 mmHg and dose 1/3 g."
+    assert speech_form(original) == ("Pain medication 0 point zero five milligrams, "
+                                     "blood pressure 120 over 80 millimeters of mercury and dose 1 over 3 grams.")
+
+
+def test_encryption_and_export_integrity_and_exact_fraction(workflow, tmp_path):
+    workflow.handle("Lidocaine one third milligram was given intravenously.")
+    workflow.handle("Confirm that entry.")
+    workflow.handle("Finish the encounter.")
+    workflow.handle("Confirm close.")
+    report = generate(workflow.store, workflow.last_id, tmp_path / "exports")
+    audit = workflow.store.audit(workflow.last_id)
+    assert verify_export(report.folder, audit[-1]["details"]["sha256"])
+    bundle = json.loads((report.folder / "fhir-lite.json").read_bytes())
+    validate_fhir_lite(bundle)
+    medication = next(item["resource"] for item in bundle["entry"] if item["resource"]["resourceType"] == "MedicationAdministration")
+    assert medication["dosage"]["text"] == "Exact stated dose 1/3 mg"
+    assert b"Lidocaine" not in workflow.store.path.read_bytes()
+    (report.folder / "fhir-lite.json").write_text("{}")
+    assert not verify_export(report.folder, audit[-1]["details"]["sha256"])
+    medication["context"]["reference"] = "Encounter/missing"
+    with pytest.raises(ValueError, match="Unresolved reference"):
+        validate_fhir_lite(bundle)
+
+
+@pytest.mark.parametrize("sql, message", [
+    ("DELETE FROM metadata WHERE name='data-key'", "missing its encryption key"),
+    ("UPDATE metadata SET value=x'0001' WHERE name='data-key'", "Windows could not unlock"),
+    ("UPDATE encounters SET payload=zeroblob(64)", "failed authentication"),
+])
+def test_corruption_fails_closed_and_preserves_database(workflow, sql, message):
+    with sqlite3.connect(workflow.store.path) as conn:
+        conn.execute(sql)
+    with pytest.raises((RuntimeError, ValueError), match=message):
+        Store(workflow.store.path.parent).get(workflow.last_id)
+    assert workflow.store.path.is_file()
+
+
+def test_a_failed_atomic_write_preserves_previous_snapshot_and_audit(workflow):
+    old = workflow.current()
+    with sqlite3.connect(workflow.store.path) as conn:
+        conn.execute("CREATE TRIGGER reject_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'simulated failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="simulated failure"):
+        workflow.handle("Patient reports nausea.")
+    assert workflow.current() == old
+    assert workflow.store.audit(old["id"])[-1]["action"] == "encounter_started"
+
+
+def test_opt_in_export_retention_leaves_open_and_encrypted_records(workflow, tmp_path):
+    output = tmp_path / "exports"
+    report = generate(workflow.store, workflow.last_id, output)
+    later = datetime.now(timezone.utc) + timedelta(days=31)
+    assert expired_exports(workflow.store, output, 30, now=later) == []
+    workflow.handle("Finish the encounter.")
+    workflow.handle("Confirm close.")
+    preview, = expired_exports(workflow.store, output, 30, now=later)
+    assert not preview["removed"] and report.folder.is_dir()
+    removed, = expired_exports(workflow.store, output, 30, apply=True, now=later)
+    assert removed["removed"] and not report.folder.exists()
+    assert workflow.current()["status"] == "closed"
+    assert workflow.store.audit(workflow.last_id)[-1]["action"] == "export_expired"
+
+
+def test_sqlite_recovers_an_interrupted_process_transaction(workflow):
+    prior = workflow.current()
+    script = ("import os,sqlite3,sys; db=sqlite3.connect(sys.argv[1]); "
+              "db.execute('BEGIN IMMEDIATE'); db.execute('UPDATE encounters SET payload=zeroblob(40)'); os._exit(13)")
+    result = subprocess.run([sys.executable, "-c", script, str(workflow.store.path)], check=False)
+    assert result.returncode == 13
+    recovered = Store(workflow.store.path.parent)
+    assert recovered.get(prior["id"]) == prior
+    assert recovered.integrity() == "ok"
+
+
+def test_full_database_rolls_back_only_the_isolated_write(workflow):
+    with sqlite3.connect(workflow.store.path) as conn:
+        paged = conn.execute("PRAGMA page_count").fetchone()[0]
+        conn.execute(f"PRAGMA max_page_count={paged}")
+        with pytest.raises(sqlite3.OperationalError, match="database or disk is full"):
+            conn.execute("UPDATE encounters SET payload=zeroblob(1048576)")
+    assert workflow.current()["status"] == "active"
+    assert workflow.store.integrity() == "ok"
+
+
+def test_a4_printing_preserves_source_on_missing_destination(workflow, tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtPrintSupport import QPrinter
+    from PySide6.QtWidgets import QApplication
+    from app.ui import paint_print_job
+
+    application = QApplication.instance() or QApplication([])
+    assert application
+    export = generate(workflow.store, workflow.last_id, tmp_path / "exports")
+    source = export.folder / "handover.pdf"
+    printer = QPrinter()
+    printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+    printer.setOutputFileName(str(tmp_path / "missing" / "print.pdf"))
+    assert not paint_print_job(source, printer)
+    output = tmp_path / "printed.pdf"
+    printer.setOutputFileName(str(output))
+    assert paint_print_job(source, printer)
+    assert source.is_file() and output.is_file()

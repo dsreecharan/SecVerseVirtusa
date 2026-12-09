@@ -9,7 +9,7 @@ from app.audio.capture import Utterance
 from app.audio.models import Piper, Silero, WakeWord, Whisper
 from app.clinical.models import ClinicalModels
 from app.encounters import Encounters, Reply
-from app.reporting import Export, generate
+from app.reporting import Export, generate, verify_export
 from app.settings import Settings
 from app.storage import Store, utc_now
 
@@ -63,5 +63,10 @@ class VoiceService:
         last = next((item for item in reversed(audit) if item["action"] == "report_exported"), None)
         if last:
             path = self.settings.data / "exports" / last["details"]["report_id"] / "handover.pdf"
+            if not path.parent.is_dir():
+                return None
+            hashes = last["details"].get("sha256")
+            if hashes and not verify_export(path.parent, hashes):
+                raise ValueError("The saved handover files failed the export integrity check.")
             return path if path.is_file() else None
         return None

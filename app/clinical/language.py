@@ -7,8 +7,9 @@ SMALL = dict(zip("zero one two three four five six seven eight nine ten eleven t
                  "fifteen sixteen seventeen eighteen nineteen".split(), range(20)))
 TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10)))
 NUMBER_WORD = "(?:" + "|".join((*SMALL, *TENS, "hundred", "thousand", "oh")) + ")"
-NUMBER = (rf"(?:\d+(?:\.\d+)?|{NUMBER_WORD}(?:[ -]+(?:and[ -]+)?{NUMBER_WORD})*"
-          rf"(?:[ -]+point(?:[ -]+(?:{NUMBER_WORD}|\d))+)?)(?![\w.]|\.\d)")
+CARDINAL = rf"{NUMBER_WORD}(?:[ -]+(?:and[ -]+)?{NUMBER_WORD})*"
+DECIMAL = rf"(?:\d+(?:\.\d+)?|\.\d+|{CARDINAL}(?:[ -]+point(?:[ -]+(?:{NUMBER_WORD}|\d))+)?|point(?:[ -]+(?:{NUMBER_WORD}|\d))+)"
+NUMBER = rf"{DECIMAL}(?![\w]|\.\d)"
 TIME = re.compile(
     r"\bat\s+(?:(?P<hour>[01]?\d|2[0-3])[:.](?P<minute>[0-5]\d)|"
     r"(?P<compact>[01]\d|2[0-3])(?P<tail>[0-5]\d))(?:\s*(?P<meridiem>[ap]\.?m)\b)?(?!\d|\.\d)\b",
@@ -22,8 +23,10 @@ JOURNEY = re.compile(r"\b(?:before|after|at|during) (?:pickup|arrival|transport|
 
 def number(text: str, *, compact: bool = False) -> str | None:
     value = text.strip().casefold()
-    if re.fullmatch(r"\d{1,6}(?:\.\d{1,5})?", value):
-        return value
+    if re.fullmatch(r"\d{1,6}(?:\.\d{1,8})?|\.\d{1,8}", value):
+        return "0" + value if value.startswith(".") else value
+    if value.startswith("point "):
+        value = "zero " + value
     whole, _, decimal = value.partition(" point ")
     tokens = re.findall(r"[a-z]+|\d+", whole.replace("oh", "zero"))
     fraction = re.findall(r"[a-z]+|\d+", decimal)

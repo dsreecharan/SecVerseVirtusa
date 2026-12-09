@@ -75,6 +75,12 @@ def link_context(entries: list[dict], history: list[dict]) -> None:
                 if pain:
                     entry["fields"]["change"] = pain[1].lower()
                 relate(entry, "reassesses", same)
+        if entry["kind"] == "vital" and entry["assertion"] == "reported" and entry["fields"].get("value"):
+            previous = next((item for item in reversed(candidates) if item["kind"] == "vital"
+                             and item["label"] == entry["label"] and item["assertion"] == "reported"
+                             and item["fields"].get("value")), None)
+            if previous:
+                relate(entry, "updates", previous)
         if ASSOCIATION.search(entry["text"]):
             matched = [item for item in candidates if item["kind"] in {"medication", "procedure"}
                        and re.search(r"\b" + re.escape(item["label"]) + r"\b", entry["text"], re.I)]

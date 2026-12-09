@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+from fractions import Fraction
+from functools import lru_cache
+from pathlib import Path
+
+from app.clinical.language import DECIMAL, number
+
+# Brand links verified through NLM RxNorm ingredient relationships. Regional generic
+# spelling is preserved in the chart and normalized separately for reference.
+BRANDS = {"narcan": "naloxone", "tylenol": "acetaminophen", "ventolin": "albuterol",
+          "epipen": "epinephrine", "nitrostat": "nitroglycerin", "xylocaine": "lidocaine"}
+GENERIC_ALIASES = {"paracetamol": "acetaminophen", "salbutamol": "albuterol"}
+CONTEXTUAL_TERMS = {"water", "air", "oxygen", "glucose", "sodium", "potassium", "calcium", "magnesium",
+                    "iron", "saline", "alcohol", "blood", "sugar", "buffer", "salt", "ice", "heparin lock"}
+TOKEN = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
+ROUTES = {
+    "oral": r"orally|by (?:the )?mouth|oral|p\.?o\.?",
+    "intravenous": r"intravenous(?:ly)?|(?:via|through) (?:the )?iv(?: line)?|i\.?v\.?",
+    "intramuscular": r"intramuscular(?:ly)?|i\.?m\.?",
+    "subcutaneous": r"subcutaneous(?:ly)?|subcut|s\.?c\.?|sub[ -]?q",
+    "intranasal": r"intranasal(?:ly)?|via (?:the )?nose|nasally",
+    "sublingual": r"sublingual(?:ly)?|under (?:the )?tongue",
+    "inhalation": r"by inhalation|by nebulizer|by nebuliser|inhaled|via (?:an? )?inhaler",
+    "topical": r"topical(?:ly)?|on (?:the )?skin",
+    "rectal": r"rectal(?:ly)?",
+}
+ROUTE = re.compile(r"(?<!\w)(?:" + "|".join(f"(?P<{key}>{rule})" for key, rule in ROUTES.items()) + r")\b",
+                   re.I)
+FRACTIONS = {"half": 2, "halves": 2, "third": 3, "thirds": 3, "quarter": 4, "quarters": 4,
+             "fourth": 4, "fourths": 4, "fifth": 5, "fifths": 5}
+FRACTION_WORD = rf"(?:a|one|two|three|four|five|six|seven|eight|nine)[ -]+(?:{'|'.join(FRACTIONS)})"
+QUANTITY = rf"(?:\d{{1,4}}\s*/\s*\d{{1,4}}|{FRACTION_WORD}|half|{DECIMAL})"
+UNIT = r"milligrams?|micrograms?|grams?|millilit(?:er|re)s?|international units?|units?|mcg|[µμ]g|mg|mL|IU|g"
+UNITS = {**dict.fromkeys(("milligram", "milligrams", "mg"), "mg"),
+         **dict.fromkeys(("microgram", "micrograms", "mcg", "µg", "μg"), "mcg"),
+         **dict.fromkeys(("gram", "grams", "g"), "g"),
+         **dict.fromkeys(("milliliter", "milliliters", "millilitre", "millilitres", "ml"), "mL"),
+         **dict.fromkeys(("iu", "international unit", "international units"), "IU"),
+         "unit": "unit", "units": "unit"}
+DOSE = re.compile(rf"(?:(?<![\w.])|(?<=[a-z])(?=\.\d))(?P<value>{QUANTITY})\s*[-–]?\s*(?P<unit>{UNIT})\b", re.I)
+CONCENTRATION = re.compile(
+    rf"{DOSE.pattern}\s*(?:/|per\b|slash\b)\s*(?:(?P<denominator>{DECIMAL})\s*)?"
+    r"(?P<volume>mL|millilit(?:er|re)s?)\b", re.I,
+)
+DOSE_ALTERNATIVE = re.compile(rf"(?<![\w.]){QUANTITY}\s*(?:or\b|to\b|[-–](?=\s*\d))\s*{QUANTITY}", re.I)
+
+
+@lru_cache(maxsize=1)
+def ingredient_names() -> frozenset[str]:
+    path = Path(__file__).resolve().parents[2] / "config" / "rxnorm-ingredients.txt"
+    names = path.read_text(encoding="utf-8").splitlines()
+    return frozenset(line for line in names if line and not line.startswith("#")).union(BRANDS, GENERIC_ALIASES)
+
+
+def identity(name: str) -> dict:
+    key = name.casefold()
+    concept = BRANDS.get(key, GENERIC_ALIASES.get(key, key))
+    method = ("RxNorm brand relationship" if key in BRANDS else "RxNorm generic spelling" if key in GENERIC_ALIASES
+              else "RxNorm ingredient" if key in ingredient_names() else "unresolved model span")
+    return {"original": name, "candidate": concept if method != "unresolved model span" else None,
+            "method": method}
+
+
+def terminology_spans(text: str):
+    tokens = list(TOKEN.finditer(text))
+    names = ingredient_names()
+    start = 0
+    while start < len(tokens):
+        for end in range(min(start + 5, len(tokens)), start, -1):
+            a, b = tokens[start].start(), tokens[end - 1].end()
+            term = text[a:b].casefold()
+            if term in names and term not in CONTEXTUAL_TERMS:
+                if a and text[a - 1].isalnum():
+                    continue
+                if b < len(text) and text[b].isalnum():
+                    continue
+                yield a, b, term
+                start = end
+                break
+        else:
+            start += 1
+
+
+def quantity(text: str) -> str | None:
+    text = text.casefold().strip()
+    fraction = None
+    if re.fullmatch(r"\d{1,4}\s*/\s*\d{1,4}", text):
+        numerator, denominator = (int(value) for value in text.split("/"))
+        if denominator:
+            fraction = Fraction(numerator, denominator)
+    elif text == "half":
+        fraction = Fraction(1, 2)
+    elif re.fullmatch(FRACTION_WORD, text):
+        head, tail = re.split(r"[ -]+", text)
+        fraction = Fraction(1 if head == "a" else int(number(head)), FRACTIONS[tail])
+    else:
+        return number(text)
+    if fraction is None:
+        return None
+    remaining = fraction.denominator
+    for divisor in (2, 5):
+        while remaining % divisor == 0:
+            remaining //= divisor
+    if remaining == 1:
+        return format(Decimal(fraction.numerator) / Decimal(fraction.denominator), "f")
+    return str(fraction)
+
+
+def medication_fields(text: str) -> dict:
+    concentrations = list(CONCENTRATION.finditer(text))
+    doses = [match for match in DOSE.finditer(text)
+             if not any(ratio.start() <= match.start() < ratio.end() for ratio in concentrations)
+             and not re.match(r"\s*(?:/|per\b|slash\b)", text[match.end():], re.I)
+             and not re.search(r"(?:\b(?:negative|minus)\s+|(?<!\w)[-−–]\s*)$", text[:match.start()], re.I)]
+    fields = {}
+    if len(concentrations) == 1 and not DOSE_ALTERNATIVE.search(text):
+        match = concentrations[0]
+        denominator = quantity(match["denominator"]) if match["denominator"] else "1"
+        value = quantity(match["value"])
+        if value is not None and denominator not in {None, "0", "0.0"}:
+            fields.update(concentration=value, concentration_unit=f"{UNITS[match['unit'].casefold()]}/mL")
+            if denominator != "1":
+                fields["concentration_denominator"] = denominator
+    weights = [match for match in doses if UNITS[match["unit"].casefold()] != "mL"]
+    volumes = [match for match in doses if UNITS[match["unit"].casefold()] == "mL"]
+    if not DOSE_ALTERNATIVE.search(text):
+        if len(weights) == 1 and (value := quantity(weights[0]["value"])) is not None:
+            fields.update(dose=value, dose_unit=UNITS[weights[0]["unit"].casefold()])
+        if len(volumes) == 1 and (value := quantity(volumes[0]["value"])) is not None:
+            fields.update(volume=value, volume_unit="mL")
+    routes = list(ROUTE.finditer(text))
+    if len(routes) == 1:
+        fields["route"] = routes[0][0]
+    return fields
+
+
+def normalize_route(route: str) -> str | None:
+    match = ROUTE.fullmatch(route)
+    return match.lastgroup if match else None

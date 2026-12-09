@@ -15,6 +15,11 @@ from app.settings import Settings, offline_environment
 
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
+CLINICAL_HOTWORDS = (
+    "Aspirin, Epinephrine, Morphine, Fentanyl, Midazolam, Ondansetron, Salbutamol, Albuterol, Diphenhydramine, "
+    "Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, Dextrose, Oxygen, Pain score, "
+    "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous."
+)
 _dll_directories = []
 
 
@@ -41,6 +46,7 @@ class Transcript:
     segments: tuple[dict, ...]
     elapsed_ms: int
     device: str
+    decoding_context: str = "clinical vocabulary v1"
 
 
 class Whisper:
@@ -87,8 +93,9 @@ class Whisper:
 
     def _decode(self, samples: np.ndarray) -> tuple[dict, ...]:
         segments, _ = self.model.transcribe(samples, language="en", beam_size=3, vad_filter=False,
-                                            condition_on_previous_text=False)
-        return tuple({"start_seconds": float(segment.start), "end_seconds": float(segment.end), "text": segment.text.strip()}
+                                            condition_on_previous_text=False, hotwords=CLINICAL_HOTWORDS)
+        return tuple({"start_seconds": float(segment.start), "end_seconds": float(segment.end), "text": segment.text.strip(),
+                      "asr_average_log_probability": float(segment.avg_logprob)}
                      for segment in segments if segment.text.strip())
 
 
@@ -107,7 +114,12 @@ class Piper:
     def speak(self, text: str) -> None:
         import winsound
 
-        winsound.PlaySound(self.wave_bytes(text), winsound.SND_MEMORY)
+        winsound.PlaySound(self.reply_wave_bytes(text), winsound.SND_MEMORY)
+
+    def reply_wave_bytes(self, text: str) -> bytes:
+        from app.audio.readback import speech_form
+
+        return self.wave_bytes(speech_form(text))
 
     def sample(self, text: str) -> np.ndarray:
         from scipy.signal import resample_poly

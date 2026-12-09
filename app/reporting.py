@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -120,6 +121,8 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     patient = record["patient"]
     write(f"Patient {patient['id']}   |   Encounter {record['id']}")
     demographics = []
+    if patient.get("name"):
+        demographics.append(f"Reported name {patient['name']}")
     if patient.get("provisional_identifier"):
         demographics.append(f"Provisional ID {patient['provisional_identifier']}")
     if patient.get("age"):
@@ -127,7 +130,7 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     if demographics:
         write("   /   ".join(demographics), small)
     closed = record["closed_at"] or "Open"
-    write(f"Transport documentation opened {record['started_at']}  /  Closed {closed}", small)
+    write(f"Documentation opened {record['started_at']}  /  Closed {closed}", small)
 
     events = [event for event in record["events"] if event["verification"] not in {"rejected", "superseded"}]
     pending = [event for event in events if event["verification"] in PENDING]
@@ -137,6 +140,7 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
                     and not event["fields"].get("category") and event["assertion"] != "historical"]
     background = (
         ("Incident", [item for item in confirmed if item["fields"].get("category") == "incident"]),
+        ("Pickup", [item for item in confirmed if item["fields"].get("category") == "pickup"]),
         ("History", [item for item in confirmed if item["fields"].get("category") == "history"
                      or item["assertion"] == "historical"]),
         ("Allergies", [item for item in confirmed if item["fields"].get("category") == "allergies"]),
@@ -186,8 +190,16 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
             for event in readings:
                 labels.setdefault(event["label"], []).append(event)
             for measurement, samples in labels.items():
-                latest = f"  /  Latest {vital_value(samples[-1])}" if len(samples) > 1 else ""
-                if not write(f"{source}  |  {measurement}  |  Initial {vital_value(samples[0])}{latest}", small):
+                valid = [item for item in samples if item["fields"].get("value") is not None]
+                if source == "Documented":
+                    known = [item for item in valid if item.get("clinical_time")]
+                    valid = sorted(known, key=timeline_order) if len(known) == len(valid) else valid
+                reading = f"Initial {vital_value(valid[0])}" if valid else "No valid reading"
+                if len(valid) > 1:
+                    reading += f"  /  Latest {vital_value(valid[-1])}"
+                if samples[-1]["fields"].get("value") is None:
+                    reading += "  /  Most recent sample unavailable"
+                if not write(f"{source}  |  {measurement}  |  {reading}", small):
                     overflow = True
     show_timeline = heading("Encounter timeline")
     shown = 0
@@ -197,7 +209,7 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
             if event["kind"] == "device" or event["id"] in already_listed:
                 continue
             if event["verification"] == "confirmed" and event["fields"].get("category") in {
-                "demographics", "incident", "history", "allergies"
+                "demographics", "incident", "history", "allergies", "pickup"
             }:
                 continue
             if not write(event_line(event)):
@@ -267,13 +279,18 @@ def fhir_lite(record: dict, export_id: str, timestamp: str) -> dict:
                         "code": {"text": event["label"]}, "encounter": {"reference": encounter_url}}
         elif kind == "medication" and assertion == "completed":
             fields = event["fields"]
+            dose = fields["dose"]
+            dosage = {"route": {"text": fields["route"]}}
+            if "/" in dose:
+                dosage["text"] = f"Exact stated dose {dose} {fields['dose_unit']}"
+            else:
+                dosage["dose"] = {"value": float(dose), "unit": fields["dose_unit"]}
             resource = {**common, "resourceType": "MedicationAdministration", "status": "completed",
                         "context": {"reference": encounter_url}, "medicationCodeableConcept": {"text": event["label"]},
                         "_effectiveDateTime": {"extension": [
                             {"url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason", "valueCode": "unknown"}]},
-                        "dosage": {"route": {"text": fields["route"]},
-                                   "dose": {"value": float(fields["dose"]), "unit": fields["dose_unit"]}}}
-        elif kind in {"finding", "observation", "vital"} and assertion == "reported":
+                        "dosage": dosage}
+        elif kind in {"finding", "observation", "vital"} and assertion in {"reported", "present", "observed"}:
             resource = {**common, "resourceType": "Observation", "status": "final",
                         "code": {"text": event["label"]}, "encounter": {"reference": encounter_url},
                         "valueString": describe(event)}
@@ -286,6 +303,40 @@ def fhir_lite(record: dict, export_id: str, timestamp: str) -> dict:
             "meta": {"tag": [{"code": "fhir-lite", "display": "FHIR-lite / not validated as FHIR R4"},
                              {"code": "synthetic", "display": "Synthetic patient"}]},
             "entry": [{"resource": resource} for resource in resources]}
+
+
+def validate_fhir_lite(bundle: dict) -> None:
+    required = {"Patient": {"identifier"}, "Encounter": {"status", "subject", "period"},
+                "Procedure": {"status", "code", "subject", "encounter"},
+                "Observation": {"status", "code", "subject", "encounter", "valueString"},
+                "MedicationAdministration": {"status", "medicationCodeableConcept", "subject", "context",
+                                             "_effectiveDateTime", "dosage"}}
+    if bundle.get("resourceType") != "Bundle" or bundle.get("type") != "collection":
+        raise ValueError("Invalid FHIR-lite bundle")
+    resources = [item["resource"] for item in bundle["entry"]]
+    references = {f"{resource['resourceType']}/{resource['id']}" for resource in resources}
+    if len(references) != len(resources):
+        raise ValueError("Duplicate resources in FHIR-lite bundle")
+    for item in resources:
+        if not required.get(item["resourceType"], {None}) <= item.keys():
+            raise ValueError(f"Incomplete FHIR-lite {item['resourceType']} resource")
+        for key in ("subject", "encounter", "context"):
+            if key in item and item[key].get("reference") not in references:
+                raise ValueError("Unresolved reference in FHIR-lite bundle")
+
+
+def export_hash(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_export(folder: Path, hashes: dict[str, str]) -> bool:
+    if not hashes:
+        return False
+    allowed = {"handover.pdf", "supplement.pdf", "encounter.json", "fhir-lite.json"}
+    if not {"handover.pdf", "encounter.json", "fhir-lite.json"} <= hashes.keys() <= allowed:
+        return False
+    return all((folder / name).is_file() and export_hash(folder / name) == digest for name, digest in hashes.items())
 
 
 def generate(store: Store, encounter_id: str, directory: Path) -> Export:
@@ -304,12 +355,17 @@ def generate(store: Store, encounter_id: str, directory: Path) -> Export:
         staging.mkdir()
         if summary_pdf(staging / "handover.pdf", record, status, report_id, generated_at):
             supplement_pdf(staging / "supplement.pdf", record)
-        for name, content in (("encounter.json", payload), ("fhir-lite.json", fhir_lite(record, report_id, generated_at))):
+        bundle = fhir_lite(record, report_id, generated_at)
+        validate_fhir_lite(bundle)
+        for name, content in (("encounter.json", payload), ("fhir-lite.json", bundle)):
             (staging / name).write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        files = [path.name for path in staging.iterdir()]
+        hashes = {path.name: export_hash(path) for path in sorted(staging.iterdir())}
+        (staging / "manifest.json").write_text(json.dumps({"report_id": report_id, "sha256": hashes}, indent=2) + "\n",
+                                               encoding="utf-8")
         staging.rename(final)
         try:
-            store.save(record, "report_exported", {"report_id": report_id, "status": status, "files": files})
+            store.save(record, "report_exported", {"report_id": report_id, "status": status,
+                                                   "files": [*hashes, "manifest.json"], "sha256": hashes})
         except Exception:
             final.rename(staging)
             raise

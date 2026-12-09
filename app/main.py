@@ -25,7 +25,16 @@ def main() -> int:
     parser.add_argument("--simulator-scenario", choices=tuple(SCENARIOS), default="transport-demo")
     parser.add_argument("--simulator-interval", type=float, default=12, help="Seconds between simulator samples")
     parser.add_argument("--self-test", type=Path, metavar="JSON", help="Run an offline local model check and exit")
+    parser.add_argument("--self-test-encounter", action="store_true", help="Include an isolated synthetic encounter in the self-test")
+    parser.add_argument("--prune-exports-after-days", type=int, metavar="DAYS", help="Preview older closed-encounter exports")
+    parser.add_argument("--apply-export-retention", action="store_true", help="Remove the expired plaintext export copies")
     args = parser.parse_args()
+    if args.self_test_encounter and not args.self_test:
+        parser.error("--self-test-encounter requires --self-test")
+    if args.apply_export_retention and args.prune_exports_after_days is None:
+        parser.error("--apply-export-retention requires --prune-exports-after-days")
+    if args.prune_exports_after_days is not None and args.prune_exports_after_days < 1:
+        parser.error("Export retention must be at least one day")
     if not all(1 <= value <= 1800 for value in (
             args.follow_up_seconds, args.encounter_listen_seconds, args.simulator_interval)):
         parser.error("Listening durations and the simulator interval must be between 1 and 1800 seconds.")
@@ -33,12 +42,24 @@ def main() -> int:
                        wake_model=args.wake_model, wake_phrase=args.wake_phrase,
                        follow_up_seconds=args.follow_up_seconds, encounter_listen_seconds=args.encounter_listen_seconds,
                        simulator_scenario=args.simulator_scenario, simulator_interval_seconds=args.simulator_interval)
+    if args.prune_exports_after_days is not None:
+        from app.retention import expired_exports
+        from app.storage import Store
+
+        result = expired_exports(Store(settings.data), settings.data / "exports", args.prune_exports_after_days,
+                                 apply=args.apply_export_retention)
+        print(json.dumps(result, indent=2))
+        return 0
     if args.self_test:
         try:
             from app.diagnostics import block_python_network, validate
 
             block_python_network()
             result = validate(settings, benchmark=False)
+            if args.self_test_encounter and all(check["ok"] for check in result["checks"].values()):
+                from app.qualification import encounter_self_test
+
+                result["checks"]["encounter"] = encounter_self_test(settings)
         except Exception:
             result = {"checks": {"startup": {"ok": False, "error": traceback.format_exc()}}}
         args.self_test.parent.mkdir(parents=True, exist_ok=True)

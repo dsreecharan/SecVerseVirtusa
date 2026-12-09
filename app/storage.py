@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import UUID
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.exceptions import InvalidTag
 
 
 def utc_now() -> str:
@@ -67,7 +68,13 @@ class Store:
             conn.execute("PRAGMA user_version=1")
             row = conn.execute("SELECT value FROM metadata WHERE name='data-key'").fetchone()
             if row:
-                key = dpapi(row[0], decrypt=True)
+                try:
+                    key = dpapi(row[0], decrypt=True)
+                except OSError as error:
+                    raise RuntimeError("Windows could not unlock the database key under this account. Restore the original "
+                                       "database and Windows account or configure a separate SecVerse data directory.") from error
+                if len(key) != 32:
+                    raise RuntimeError("The protected database key has an invalid length. Restore the original database.")
             else:
                 if conn.execute("SELECT 1 FROM encounters LIMIT 1").fetchone():
                     raise RuntimeError("The existing database is missing its encryption key")
@@ -93,7 +100,10 @@ class Store:
         return nonce + self.cipher.encrypt(nonce, json_bytes(value), aad)
 
     def _open(self, payload: bytes, aad: bytes):
-        return json.loads(self.cipher.decrypt(payload[:12], payload[12:], aad))
+        try:
+            return json.loads(self.cipher.decrypt(payload[:12], payload[12:], aad))
+        except InvalidTag as error:
+            raise ValueError("The encrypted record failed authentication. Preserve the database and restore a verified backup.") from error
 
     @staticmethod
     def _aad(kind: str, encounter_id: str, revision: int) -> bytes:

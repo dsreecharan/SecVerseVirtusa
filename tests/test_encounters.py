@@ -64,7 +64,9 @@ def test_model_spans_require_real_words_and_keep_stated_laterality():
     ]
     finding, other = extract_events(text, entities)
     assert finding["label"] == "right elbow pain"
-    assert other["kind"] == "observation"
+    assert other["kind"] == "medication" and other["label"] == "Aspirin"
+    assert other["extraction_method"] == "RxNorm ingredient"
+    assert any(span["text"] == "As" for span in other["entities"])
 
 
 def test_noncausal_relative_time():
@@ -80,7 +82,7 @@ def test_noncausal_relative_time():
 
 def test_vital_explicit_units_and_unconfirmed_unknown_unit():
     events = extract_events("Blood pressure was 120 over 80. Heart rate was 92 bpm.", [])
-    assert events[0]["fields"] == {"value": "120/80"}
+    assert events[0]["fields"] == {"value": "120/80", "systolic": "120", "diastolic": "80"}
     assert events[0]["unresolved"] == ["unit"]
     assert events[1]["fields"] == {"unit": "bpm", "value": "92"}
     assert not events[1]["unresolved"]

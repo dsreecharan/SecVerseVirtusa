@@ -4,6 +4,7 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from app.clinical.language import NUMBER, number, stated_time
+from app.clinical.medication import identity, medication_fields, normalize_route, terminology_spans
 from app.clinical.models import Entity
 
 SENTENCE_END = re.compile(r"[!?;\n]+|\.(?=\s|$)")
@@ -13,33 +14,26 @@ SITE = (r"shoulder|wrist|forearm|upper arm|elbow|hand|ankle|foot|toe|knee|thigh|
         r"neck|back|chest|abdomen|head|face|scalp|finger")
 SEVERITY = r"mild|moderate|severe"
 ACTION = re.compile(r"\b(?:gave|give|given|administer\w*|receiv\w+|performed|placed|applied|"
-                    r"inserted|started|completed|attempt\w*|plan\w*)\b", re.I)
+                    r"inserted|started|completed|delivered|withheld|consider\w*|attempt\w*|plan\w*)\b", re.I)
 REPORT = re.compile(r"\b(?:denies|reports|states|notes|complains|reported|shows|observed)\b", re.I)
 FINDING_MODIFIERS = {"worse", "worsened", "better", "easier", "improved", "mild", "moderate", "severe"}
 NEGATION = re.compile(r"\b(?:no|denies|without|did not|(?:has|was|were) not|not given|not administered|"
-                      r"not performed|withheld)\b", re.I)
+                      r"not performed|never)\b", re.I)
 HISTORY = re.compile(r"\b(?:previously|yesterday|last night|history of|medical history|usually takes|last week)\b", re.I)
 UNCERTAIN = re.compile(r"\b(?:might|may|possible|possibly|suspect(?:ed)?|unclear|if|cannot rule out)\b", re.I)
-PLANNED = re.compile(r"\b(?:plan(?:ned|ning|s)?|will|intend(?:s)?|consider(?:ing)?|prepare to)\b", re.I)
-INCOMPLETE = re.compile(r"\bnot (?:completed|performed|placed|inserted|started)\b", re.I)
+PLANNED = re.compile(r"\b(?:plan(?:ned|ning|s)?|will|intend(?:s)?|consider(?:ing|ed|s)?|prepare to)\b", re.I)
+INCOMPLETE = re.compile(r"\bnot (?:complete[dt]?|perform(?:ed)?|place[dt]?|insert(?:ed)?|start(?:ed)?)\b", re.I)
 ATTEMPTED = re.compile(r"\battempt(?:ed|ing)\b", re.I)
+UNKNOWN_VITAL = re.compile(r"\b(?:unavailable|unknown|unable to (?:get|measure|obtain)|not (?:available|recorded|measured))\b",
+                           re.I)
 COMPLETED = {
-    "medication": re.compile(r"\b(?:given|gave|administered|received|took|taken|injected)\b", re.I),
+    "medication": re.compile(r"\b(?:given|gave|administered|received|took|taken|injected|delivered)\b", re.I),
     "procedure": re.compile(r"\b(?:applied|started|performed|placed|completed|inserted|intubated|"
                              r"splinted|suctioned|defibrillated|positioned|given)\b", re.I),
 }
-DOSE = re.compile(rf"\b(?P<value>{NUMBER})\s*(?:[-–]\s*)?(?P<unit>milligrams?|micrograms?|grams?|"
-                  r"millilit(?:er|re)s?|units?|mcg|µg|mg|ml|g)\b", re.I)
-ROUTE = re.compile(r"\b(?:intravenous(?:ly)?|intramuscular(?:ly)?|subcutaneous(?:ly)?|"
-                   r"intranasal(?:ly)?|orally|by mouth|oral|IV|I\.V\.?|IM|PO|SC)\b", re.I)
-DOSE_ALTERNATIVE = re.compile(rf"\b{NUMBER}\s+(?:or|to)\s+{NUMBER}\b", re.I)
-UNITS = {**dict.fromkeys(("milligram", "milligrams", "mg"), "mg"),
-         **dict.fromkeys(("microgram", "micrograms", "mcg", "µg"), "mcg"),
-         **dict.fromkeys(("gram", "grams", "g"), "g"),
-         **dict.fromkeys(("milliliter", "milliliters", "millilitre", "millilitres", "ml"), "mL"),
-         "unit": "unit", "units": "unit"}
 MEDICATION_CUES = re.compile(r"\b(?:administer\w*|medications?|dose|dosage|give|gave|given|receiv\w+|"
-                             r"takes?|taking|taken|took|withheld|tablets?|injected|prescribed|provid\w+)\b", re.I)
+                             r"takes?|taking|taken|took|withheld|tablets?|injected|prescribed|provid\w+|"
+                             r"deliver\w*|consider\w*|attempt\w*|planned)\b", re.I)
 PROCEDURE_CUES = re.compile(r"\b(?:procedures?|interventions?|perform\w*|complet\w*|appl\w+|placed|"
                             r"insert\w*|started|attempt\w*|underwent|planned|intubated|splinted|"
                             r"defibrillated|positioned|suctioned)\b", re.I)
@@ -66,19 +60,20 @@ FINDINGS = re.compile(r"\b(?:dizziness|nausea|headache|confusion|bleeding|wheezi
                       r"shortness of breath|breathing (?:is |was )?(?:easier|difficult|worse)|"
                       r"asthma|fracture|unresponsive|responsive|unconscious|conscious|laceration|abrasion)\b", re.I)
 VITAL_RULES = {
-    "Blood Pressure": (r"blood pressure|BP", r"mm\s*Hg"),
+    "Blood Pressure": (r"blood pressure|B\.?P\.?", r"mm\s*Hg|millimet(?:er|re)s? of mercury"),
     "Heart Rate": (r"heart rate|pulse", r"bpm|beats per minute"),
     "Respiratory Rate": (r"respiratory rate|respirations", r"breaths per minute|breaths/min"),
     "Spo2": (r"SpO[2₂]|oxygen saturation|O2 saturation", r"%|percent"),
     "Temperature": (r"temperature|temp", r"degrees?\s+(?:Celsius|Fahrenheit|[CF])|Celsius|Fahrenheit|[CF]"),
-    "Blood Glucose": (r"blood glucose|blood sugar", r"mg\s*/\s*dL|mmol\s*/\s*L"),
+    "Blood Glucose": (r"blood glucose|blood sugar", r"(?:mg|milligrams?)\s*(?:/|slash|per)\s*(?:d\s*l|decilit(?:er|re)s?)"
+                                                  r"|(?:mmol|millimoles?)\s*(?:/|slash|per)\s*(?:l|lit(?:er|re)s?)"),
     "Pain Score": (r"pain score", r"(?:out of|/)\s*(?:ten|10)"),
     "Gcs": (r"GCS|Glasgow coma scale", r"(?:out of|/)\s*(?:fifteen|15)"),
 }
 VITAL_MARKER = re.compile(r"\b(?:" + "|".join(cue for cue, _ in VITAL_RULES.values()) + r")\b", re.I)
 OTHER_VITALS = {"WEIGHT": r"\bweight\b", "HEIGHT": r"\bheight\b", "BMI": r"\bBMI\b"}
 VITAL_VALUES = {
-    label: re.compile(rf"\b(?:{cue})\b[\s,:]*(?:(?:was|is|of|at|measured)\s+)?(?P<first>{NUMBER})"
+    label: re.compile(rf"\b(?:{cue})\b[\s,:]*(?:(?:was|is|of|at|measured|reads?|reading)\s+)*(?P<first>{NUMBER})"
                       + (rf"\s*(?:/|over)\s*(?P<second>{NUMBER})" if label == "Blood Pressure" else "")
                       + rf"(?:\s*(?P<unit>{unit})(?!\w))?", re.I)
     for label, (cue, unit) in VITAL_RULES.items()
@@ -102,12 +97,14 @@ class Candidate:
 def classify(text: str, kind: str) -> str:
     if re.search(r"\b(?:allergy status (?:is )?unknown|unknown allerg(?:y|ies))\b", text, re.I):
         return "unknown"
-    if kind == "procedure" and re.search(r"\b(?:not|never) attempted\b", text, re.I):
+    if kind == "vital" and UNKNOWN_VITAL.search(text):
+        return "unknown"
+    if kind in COMPLETED and re.search(r"\b(?:not|never) attempted\b", text, re.I):
         return "negated"
-    if kind == "procedure" and ATTEMPTED.search(text):
-        return "attempted"
     if PLANNED.search(text) and INCOMPLETE.search(text):
         return "planned"
+    if kind == "procedure" and ATTEMPTED.search(text) and not (HISTORY.search(text) or UNCERTAIN.search(text)):
+        return "attempted"
     if kind == "procedure" and INCOMPLETE.search(text):
         return "not_completed"
     negation = NEGATION.search(text)
@@ -120,21 +117,17 @@ def classify(text: str, kind: str) -> str:
         return "uncertain"
     if PLANNED.search(text):
         return "planned"
+    if kind == "medication" and re.search(r"\bwithheld\b", text, re.I):
+        return "withheld"
+    if kind in COMPLETED and ATTEMPTED.search(text):
+        return "attempted"
     if kind in COMPLETED:
         return "completed" if completion else "unspecified"
+    if kind == "finding" and re.search(r"\b(?:responder|paramedic|crew) (?:observed|noted)\b", text, re.I):
+        return "observed"
+    if kind == "finding" and re.search(r"\b(?:is|was) present\b", text, re.I):
+        return "present"
     return "reported"
-
-
-def medication_fields(text: str) -> dict:
-    doses, routes = list(DOSE.finditer(text)), list(ROUTE.finditer(text))
-    fields = {}
-    if len(doses) == 1 and not DOSE_ALTERNATIVE.search(text):
-        value = number(doses[0]["value"])
-        if value is not None:
-            fields.update(dose=value, dose_unit=UNITS[doses[0]["unit"].casefold()])
-    if len(routes) == 1:
-        fields["route"] = routes[0][0]
-    return fields
 
 
 def missing_fields(kind: str, status: str, fields: dict) -> list[str]:
@@ -142,7 +135,7 @@ def missing_fields(kind: str, status: str, fields: dict) -> list[str]:
         return [key for key in ("dose", "dose_unit", "route") if not fields.get(key)]
     if kind in {"medication", "procedure"} and status == "unspecified":
         return ["intervention status"]
-    if kind == "vital":
+    if kind == "vital" and status not in {"negated", "unknown"}:
         return [key for key in ("value", "unit") if not fields.get(key)]
     return []
 
@@ -162,11 +155,13 @@ def points(text: str, entities: list[Entity] = ()) -> list[tuple[int, int]]:
             if not left or not right:
                 continue
             pivot = separator[0].casefold()
-            continuation = re.match(r"(?:has |was |were )?not (?:completed|placed|performed|inserted|started)\b", right, re.I)
+            continuation = re.match(r"(?:has |was |were |did )?not (?:complete[dt]?|place[dt]?|perform(?:ed)?|"
+                                    r"insert(?:ed)?|start(?:ed)?)\b", right, re.I)
             explicit_head = re.match(rf"(?:the patient |patient )?(?:reports?|denies|observed|at\b|"
                                      rf"(?:{SEVERITY}) (?:pain|\w+ pain))\b", right, re.I)
             medicine = any(item.kind == "medication" and item.label == "DRUG_NAME"
-                           and 0 <= item.start - right_offset <= 5 for item in entities)
+                           and 0 <= item.start - right_offset <= 5 for item in entities) or any(
+                index == 0 for index, _, _ in terminology_spans(right))
             independent_action = ACTION.search(right) and (ACTION.search(left) or PAIN.search(left)
                                                             or FINDINGS.search(left)) and (
                 medicine or any(rule.search(right) for rule in PROCEDURE_RULES.values()))
@@ -183,6 +178,18 @@ def points(text: str, entities: list[Entity] = ()) -> list[tuple[int, int]]:
 
 def intersects(first: Candidate, other: Candidate) -> bool:
     return first.start < other.end and other.start < first.end
+
+
+def vital_unit(label: str, text: str) -> str:
+    if label == "Blood Pressure":
+        return "mmHg"
+    if label == "Blood Glucose":
+        return "mmol/L" if text.casefold().startswith("mmol") or text.casefold().startswith("millimole") else "mg/dL"
+    if label == "Pain Score":
+        return "out of ten"
+    if label == "Gcs":
+        return "out of fifteen"
+    return "percent" if text == "%" else re.sub(r"^degrees?\s+", "", text, flags=re.I)
 
 
 def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]) -> list[Candidate]:
@@ -216,6 +223,8 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
 
     for label, pattern in VITAL_VALUES.items():
         for match in pattern.finditer(clause):
+            if UNKNOWN_VITAL.search(clause) or re.match(rf"\s*(?:or|to)\s+{NUMBER}", clause[match.end():], re.I):
+                continue
             if not match["unit"] and re.match(r"[:.]\d", clause[match.end():]):
                 continue
             paired = label == "Blood Pressure"
@@ -223,9 +232,10 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
             second = number(match["second"], compact=True) if paired else None
             if value and (not paired or second):
                 fields = {"value": f"{value}/{second}" if paired else value}
+                if paired:
+                    fields.update(systolic=value, diastolic=second)
                 if match["unit"]:
-                    unit = match["unit"].removeprefix("degrees ").removeprefix("degree ")
-                    fields["unit"] = "percent" if unit == "%" else unit
+                    fields["unit"] = vital_unit(label, match["unit"])
                 candidates.append(Candidate("vital", label, start + match.start(), start + match.end(), fields,
                                             "stated measurement"))
     for label, (cue, _) in VITAL_RULES.items():
@@ -257,6 +267,15 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
                     fields["laterality"] = site[1].lower()
         candidates.append(Candidate("finding", match[0].lower(), start + match.start(), start + match.end(), fields))
 
+    medication_context = bool(MEDICATION_CUES.search(clause))
+    for lower, upper, term in terminology_spans(clause):
+        if medication_context or clause.strip(" ,").casefold() == term:
+            found = identity(clause[lower:upper])
+            label = found["candidate"] if found["method"] == "RxNorm brand relationship" else clause[lower:upper]
+            candidate = Candidate("medication", label, start + lower, start + upper, method=found["method"])
+            if not any(intersects(candidate, other) for other in candidates):
+                candidates.append(candidate)
+
     for item in evidence:
         if item.label not in PRIMARY.get(item.kind, ()) and item.label not in OTHER_VITALS:
             continue
@@ -267,7 +286,7 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
             continue
         if item.kind == "finding" and item.text.casefold().strip() in FINDING_MODIFIERS:
             continue
-        if item.kind == "medication" and not MEDICATION_CUES.search(clause):
+        if item.kind == "medication" and not medication_context:
             continue
         if item.kind == "procedure" and not PROCEDURE_CUES.search(clause):
             continue
@@ -282,6 +301,8 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
             if joined:
                 item_end = item.start + joined.start()
                 label = text[item.start:item_end]
+            if not any(char.isalpha() for char in label):
+                continue
         if item.kind == "finding":
             side = re.search(rf"\b({SIDE})\s+$", text[start:item.start], re.I)
             if side:
@@ -309,13 +330,19 @@ def observation_fields(clause: str) -> tuple[str | None, dict]:
         return "Incident", {"category": "incident"}
     age = re.search(rf"\b(?:patient (?:age (?:is )?|is )|age (?:is )?)(?P<age>{NUMBER})[ -]+years?\b", clause, re.I)
     identifier = re.search(r"\b(?:patient (?:identifier|id)|call sign) (?:is )?([a-z]+-\d+|[a-z]+ \d+)\b", clause, re.I)
-    if age or identifier:
+    name = re.fullmatch(r"\s*(?:the )?patient name(?: is|:|,)\s+([A-Z][\w'’-]*(?: [A-Z][\w'’-]*){0,3})\s*",
+                        clause, re.I)
+    if age or identifier or name:
         fields = {"category": "demographics"}
         if age and (value := number(age["age"])):
             fields["age"] = value
         if identifier:
             fields["provisional_identifier"] = identifier[1]
+        if name:
+            fields["name"] = name[1]
         return "Patient details", fields
+    if re.match(r"\s*(?:patient (?:was )?picked up at|pickup(?: location)?(?: was| is|[,:]))\s+", clause, re.I):
+        return "Pickup", {"category": "pickup"}
     if re.search(r"\b(?:medical history|history of)\b", clause, re.I):
         return "History", {"category": "history"}
     return None, {}
@@ -328,7 +355,7 @@ def extract_events(text: str, entities: list[Entity], reference: dict | None = N
         evidence = [entity for entity in entities if start <= entity.start < entity.end <= end]
         label, metadata = observation_fields(clause)
         candidates = source_candidates(text, clause, start, evidence)
-        if metadata.get("category") in {"demographics", "allergies", "incident", "reaction"}:
+        if metadata.get("category") in {"demographics", "allergies", "incident", "reaction", "pickup"}:
             candidates = []
         medicines = [item for item in candidates if item.kind == "medication"]
         if len(medicines) == 1:
@@ -341,10 +368,7 @@ def extract_events(text: str, entities: list[Entity], reference: dict | None = N
             portions.append(text[medicines[-1].end:end])
             details = [medication_fields(part) for part in portions]
             # A single shared dose or route in a list is not assigned to any medicine.
-            if all("dose" in detail for detail in details):
-                if not all("route" in detail for detail in details):
-                    for detail in details:
-                        detail.pop("route", None)
+            if all("dose" in detail or "volume" in detail for detail in details):
                 for item, detail in zip(medicines, details):
                     item.fields.update(detail)
         if not candidates:
@@ -369,6 +393,16 @@ def make_event(candidate: Candidate, clause: str, evidence: list[Entity], scope:
     unresolved = missing_fields(candidate.kind, status, candidate.fields)
     if candidate.kind == "procedure" and candidate.method == "model span" and status == "completed":
         unresolved.append("procedure identity")
+    attributes = {}
+    if candidate.kind == "medication":
+        original = clause[candidate.start - scope[0]:candidate.end - scope[0]]
+        attributes["medication_identity"] = identity(original)
+        if candidate.method == "model span" and attributes["medication_identity"]["candidate"] is None:
+            unresolved.append("medication identity")
+        if "route" in candidate.fields:
+            attributes["normalized_route"] = normalize_route(candidate.fields["route"])
+    if status == "uncertain" and re.search(r"\bsuspect(?:ed)?\b", clause, re.I):
+        attributes["assertion_detail"] = "suspected"
     source = REPORTED_BY.search(clause)
     return {
         "kind": candidate.kind, "label": candidate.label, "text": clause.strip(" ,"), "assertion": status,
@@ -378,5 +412,5 @@ def make_event(candidate: Candidate, clause: str, evidence: list[Entity], scope:
         "documentation_quality": ("ambiguous" if unresolved else
                                   "verbatim" if candidate.kind == "observation" and not candidate.fields else
                                   "partial" if candidate.method == "model span" else "structured"),
-        "unresolved": unresolved, **stated_time(clause, reference),
+        "unresolved": unresolved, **attributes, **stated_time(clause, reference),
     }

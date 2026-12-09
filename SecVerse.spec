@@ -9,7 +9,7 @@ cuda = [(str(path), str(path.parent.relative_to(site_packages)))
 metadata = ['torch', 'transformers', 'spacy', 'spacy-transformers', 'thinc', 'tokenizers',
             'huggingface-hub', 'safetensors', 'faster-whisper', 'piper-tts', 'openwakeword',
             'onnxruntime', 'ctranslate2', 'pypdfium2', 'sounddevice', 'pydantic']
-data = [('config/models.json', 'config')]
+data = [('config/models.json', 'config'), ('config/rxnorm-ingredients.txt', 'config')]
 for module in ('piper_tts', 'pypdfium2_raw', 'spacy', 'spacy_transformers'):
     data += collect_data_files(module)
 for package in metadata:

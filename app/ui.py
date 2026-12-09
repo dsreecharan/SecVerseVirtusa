@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt, QTimer, QUrl
-from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QImage, QPageSize, QPainter, QPen, QPixmap
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -110,12 +110,12 @@ def local_clock(value: str | None) -> str:
     return value or "Unknown"
 
 
-def pdf_image(path: Path, scale: float = 1.35) -> QImage:
+def pdf_image(path: Path, scale: float = 1.35, index: int = 0) -> QImage:
     import pypdfium2 as pdfium
 
     document = pdfium.PdfDocument(str(path))
     try:
-        page = document[0]
+        page = document[index]
         try:
             bitmap = page.render(scale=scale)
             try:
@@ -128,6 +128,38 @@ def pdf_image(path: Path, scale: float = 1.35) -> QImage:
             page.close()
     finally:
         document.close()
+
+
+def paint_print_job(path: Path, printer: QPrinter) -> bool:
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(path)
+    try:
+        pages = len(document)
+    finally:
+        document.close()
+    printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    painter = QPainter()
+    if not painter.begin(printer):
+        return False
+    submitted = False
+    try:
+        for index in range(pages):
+            if index and not printer.newPage():
+                break
+            image = pdf_image(path, 2.5, index)
+            painter.save()
+            viewport = painter.viewport()
+            size = image.size().scaled(viewport.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            painter.setViewport(viewport.x(), viewport.y(), size.width(), size.height())
+            painter.setWindow(image.rect())
+            painter.drawImage(0, 0, image)
+            painter.restore()
+        else:
+            submitted = pages > 0
+    finally:
+        ended = painter.end()
+    return submitted and ended and printer.printerState() not in {QPrinter.PrinterState.Error, QPrinter.PrinterState.Aborted}
 
 
 class MonitorTrace(QWidget):
@@ -635,21 +667,11 @@ class Window(QMainWindow):
         try:
             printer = QPrinter(device, QPrinter.PrinterMode.HighResolution)
             printer.setDocName("SecVerse handover")
-            image = pdf_image(path, 2.5)
-            painter = QPainter()
-            if not painter.begin(printer):
-                return "Windows could not start the print job. The PDF was saved locally."
-            viewport = painter.viewport()
-            size = image.size().scaled(viewport.size(), Qt.AspectRatioMode.KeepAspectRatio)
-            painter.setViewport(viewport.x(), viewport.y(), size.width(), size.height())
-            painter.setWindow(image.rect())
-            painter.drawImage(0, 0, image)
-            ended = painter.end()
-            if not ended or printer.printerState() in {QPrinter.PrinterState.Error, QPrinter.PrinterState.Aborted}:
+            if not paint_print_job(path, printer):
                 return "The printer reported a failure. The PDF was saved locally."
             return "Handover submitted to the default Windows printer."
         except (ImportError, OSError, RuntimeError) as error:
-            return f"Printing failed. {error}"
+            return f"Printing failed. The PDF was saved locally. {error}"
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.worker.stop.set()
