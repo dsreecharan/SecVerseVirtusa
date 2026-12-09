@@ -1,8 +1,53 @@
 @echo off
-setlocal
-cd /d "%~dp0"
-if not exist ".venv\Scripts\python.exe" (
-    echo Run "Setup SecVerse.bat" first.
+setlocal EnableExtensions DisableDelayedExpansion
+pushd "%~dp0" || (
+    echo SecVerse could not open the launcher directory.
+    if "%~1"=="" pause
     exit /b 1
 )
+
+if not defined SECVERSE_MODELS set "SECVERSE_MODELS=%CD%\models"
+set "SECVERSE_LAUNCH_EXE="
+if exist "SecVerse.exe" if exist "_internal\." set "SECVERSE_LAUNCH_EXE=.\SecVerse.exe"
+if exist "dist\SecVerse\SecVerse.exe" if exist "dist\SecVerse\_internal\." set "SECVERSE_LAUNCH_EXE=.\dist\SecVerse\SecVerse.exe"
+
+rem Keep the existing command-line behavior when the source environment is installed.
+if not "%~1"=="" if exist ".venv\Scripts\python.exe" goto source
+if not defined SECVERSE_LAUNCH_EXE if not exist ".venv\Scripts\python.exe" goto missing_runtime
+if "%~1"=="" if not exist "%SECVERSE_MODELS%\asr\whisper-large-v3-turbo\model.bin" goto missing_models
+if not defined SECVERSE_LAUNCH_EXE goto source
+
+if "%~1"=="" (
+    start "" "%SECVERSE_LAUNCH_EXE%"
+) else (
+    start "" /wait "%SECVERSE_LAUNCH_EXE%" %*
+)
+goto result
+
+:source
 ".venv\Scripts\python.exe" -m app.main %*
+
+:result
+set "SECVERSE_LAUNCH_CODE=%ERRORLEVEL%"
+if "%SECVERSE_LAUNCH_CODE%"=="0" goto finish
+echo SecVerse exited with code %SECVERSE_LAUNCH_CODE%.
+goto failed
+
+:missing_runtime
+set "SECVERSE_LAUNCH_CODE=1"
+echo SecVerse could not find a complete Windows package or Python environment.
+echo Keep SecVerse.exe and its _internal folder together, or run "Setup SecVerse.bat".
+goto failed
+
+:missing_models
+set "SECVERSE_LAUNCH_CODE=1"
+echo SecVerse could not find the local Whisper model.
+echo Model directory: "%SECVERSE_MODELS%"
+echo Place the provisioned model folders there, or set SECVERSE_MODELS to their location.
+
+:failed
+if "%~1"=="" pause
+
+:finish
+popd
+exit /b %SECVERSE_LAUNCH_CODE%
