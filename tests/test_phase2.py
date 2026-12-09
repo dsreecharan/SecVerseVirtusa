@@ -1,0 +1,308 @@
+from queue import Queue
+from threading import Event, Lock
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from app.audio.capture import CHUNK, Capture, Frame, Segmenter, Utterance
+from app.clinical.events import extract_events
+from app.clinical.language import stated_time
+from app.clinical.models import Entity
+from app.encounters import Encounters, Reply, parse_intent
+from app.reporting import fhir_lite, report_status
+from app.settings import Settings
+from app.simulator import measurements
+from app.storage import Store
+from app.worker import Worker
+
+
+def record(workflow, text):
+    previous = {event["id"] for event in workflow.active()["events"]}
+    workflow.handle(text, {"source": "regression", "captured_at": "2026-12-09T10:11:12+00:00"})
+    return [event for event in workflow.active()["events"] if event["id"] not in previous]
+
+
+@pytest.fixture
+def workflow(tmp_path):
+    encounters = Encounters(Store(tmp_path), lambda _: [])
+    encounters.handle("Start a patient record.")
+    return encounters
+
+
+def test_multi_medication_fields_bind_to_each_stated_span():
+    text = ("At fourteen ten, medication A two point five milligrams was given orally. "
+            "At fourteen fifteen, medication B five milligrams was administered intravenously.")
+    first, second = extract_events(text, [])
+    assert first["fields"] == {"dose": "2.5", "dose_unit": "mg", "route": "orally"}
+    assert second["fields"] == {"dose": "5", "dose_unit": "mg", "route": "intravenously"}
+    assert (first["clinical_time"], second["clinical_time"]) == ("14:10", "14:15")
+    assert text[slice(*first["span"])] == "medication A"
+    assert text[slice(*second["span"])] == "medication B"
+
+
+def test_multiple_medications_with_only_one_set_of_attributes_remain_unresolved():
+    entries = extract_events("Medication A and medication B were administered, 15 mg by mouth.", [])
+    assert len(entries) == 2
+    assert all(event["fields"] == {} and event["unresolved"] == ["dose", "dose_unit", "route"]
+               for event in entries)
+
+
+def test_dose_alternative_is_not_silently_resolved():
+    event, = extract_events("Medication B was administered by mouth, five or fifteen milligrams.", [])
+    assert event["fields"] == {"route": "by mouth"}
+    assert set(event["unresolved"]) == {"dose", "dose_unit"}
+
+
+def test_wordpiece_conjunction_and_hyphenated_doses_keep_independent_medications():
+    text = "Aspirin 2-Mg was given by mouth, and morphine 11-Mg was administered intravenously."
+    first = Entity("medication", "DRUG_NAME", "Aspirin", 0, 7, "fixture", "1")
+    start = text.index("morphine")
+    second = Entity("medication", "DRUG_NAME", "morphine", start, start + 8, "fixture", "1")
+    entries = extract_events(text, [first, second])
+    assert [item["fields"]["dose"] for item in entries] == ["2", "11"]
+    ambiguous = "Aspirin and morphine were given by mouth."
+    spans = [Entity("medication", "DRUG_NAME", "Aspirin and", 0, 11, "fixture", "1"),
+             Entity("medication", "DRUG_NAME", "morphine", 12, 20, "fixture", "1")]
+    entries = extract_events(ambiguous, spans)
+    assert [item["label"] for item in entries] == ["Aspirin", "morphine"]
+    assert all(not item["fields"] for item in entries)
+
+
+def test_alternative_medication_names_do_not_establish_administration():
+    entries = extract_events("Medication A or medication B was given orally.", [])
+    assert len(entries) == 2
+    assert all(item["assertion"] == "uncertain" and item["unresolved"] == ["medication identity"] for item in entries)
+
+
+@pytest.mark.parametrize("text,labels,statuses", [
+    ("No chest pain but severe abdominal pain.", ["chest pain", "abdominal pain"], ["negated", "reported"]),
+    ("The patient denies nausea and reports dizziness.", ["nausea", "dizziness"], ["negated", "reported"]),
+    ("Medication A was not given, but oxygen was started.",
+     ["Medication A", "Oxygen administration"], ["negated", "completed"]),
+    ("The patient previously had asthma.", ["asthma"], ["historical"]),
+    ("Medical history, asthma.", ["asthma"], ["historical"]),
+    ("Possible fracture of the left wrist.", ["fracture"], ["uncertain"]),
+    ("We plan to insert an IV.", ["IV cannulation"], ["planned"]),
+    ("IV insertion was attempted but not completed.", ["IV cannulation"], ["attempted"]),
+    ("IV insertion was not attempted.", ["IV cannulation"], ["negated"]),
+    ("The patient says medication B was taken yesterday.", ["medication B"], ["historical"]),
+    ("No known allergies.", ["Allergies"], ["negated"]),
+    ("Allergy status is unknown.", ["Allergies"], ["unknown"]),
+])
+def test_scoped_clinical_assertions(text, labels, statuses):
+    events = extract_events(text, [])
+    assert [event["label"] for event in events] == labels
+    assert [event["assertion"] for event in events] == statuses
+    assert all(text[slice(*event["assertion_span"])].strip() for event in events)
+
+
+def test_two_findings_keep_their_own_laterality_and_severity():
+    first, second = extract_events(
+        "Patient reports severe pain in the left shoulder and mild pain in the right wrist.", [])
+    assert first["fields"] == {"site": "shoulder", "laterality": "left", "severity": "severe"}
+    assert second["fields"] == {"site": "wrist", "laterality": "right", "severity": "mild"}
+
+
+def test_asr_punctuation_and_standalone_model_modifier_do_not_duplicate_entries():
+    incident, = extract_events("Incident. Patient fell from a bicycle.", [])
+    assert incident["label"] == "Incident" and "bicycle" in incident["text"]
+    text = "The left shoulder pain is getting worse."
+    start = text.index("worse")
+    finding, = extract_events(text, [Entity("finding", "DISEASE", "worse", start, start + 5, "fixture", "1")])
+    assert finding["label"] == "left shoulder pain"
+
+
+@pytest.mark.parametrize("phrase,label,value,unit", [
+    ("Blood pressure is one twenty over eighty.", "Blood Pressure", "120/80", None),
+    ("Oxygen saturation is ninety-six percent.", "Spo2", "96", "percent"),
+    ("Heart rate is one hundred and eight beats per minute.", "Heart Rate", "108", "beats per minute"),
+    ("Pain score is 8 out of ten.", "Pain Score", "8", "out of ten"),
+    ("Glasgow coma scale is 12 out of fifteen.", "Gcs", "12", "out of fifteen"),
+    ("Blood glucose is 103 mg/dL.", "Blood Glucose", "103", "mg/dL"),
+])
+def test_spoken_vitals_preserve_stated_values_and_units(phrase, label, value, unit):
+    event, = extract_events(phrase, [])
+    assert event["label"] == label
+    assert event["fields"].get("value") == value
+    assert event["fields"].get("unit") == unit
+
+
+def test_clock_cannot_be_mistaken_for_a_vital_value():
+    event, = extract_events("Heart rate at 14:10.", [])
+    assert event["clinical_time"] == "14:10"
+    assert "value" not in event["fields"]
+
+
+def test_midnight_and_chained_time_with_provenance(workflow):
+    original, = record(workflow, "At twenty three fifty nine oxygen was started.")
+    second, = record(workflow, "Five minutes after the previous intervention, the patient reported dizziness.")
+    third, = record(workflow, "Ten minutes later, the patient reported nausea.")
+    assert (original["clinical_time"], second["clinical_time"], third["clinical_time"]) == ("23:59", "00:04", "00:14")
+    assert second["clinical_day_offset"] == third["clinical_day_offset"] == 1
+    assert second["relationships"] == [{"type": "temporally_follows", "event_id": original["id"]}]
+    assert third["related_event_id"] == second["id"]
+    assert stated_time("Before pickup, patient reported itching.")["clinical_time"] is None
+
+
+def test_unresolved_relative_time_stays_separate_from_capture_timestamp(workflow):
+    event, = record(workflow, "Ten minutes later the patient reported nausea.")
+    assert event["time_source"] == "relative_unresolved"
+    assert event["clinical_time"] is None
+    assert workflow.active()["utterances"][-1]["captured_at"] == "2026-12-09T10:11:12+00:00"
+
+
+def test_time_correction_updates_only_selected_procedure_after_confirmation(workflow):
+    original, = record(workflow, "At fourteen ten, a splint was applied on the right wrist.")
+    workflow.handle("Confirm.")
+    corrected, = record(workflow, "Correction, the procedure happened at fourteen twenty, not fourteen thirty.")
+    assert corrected["verification"] == "pending"
+    assert corrected["clinical_time"] == "14:20" and corrected["supersedes"] == original["id"]
+    assert corrected["fields"]["laterality"] == "right"
+    assert workflow.active()["events"][0]["verification"] == "confirmed"
+    workflow.handle("That's correct.")
+    assert [(item["verification"], item["clinical_time"]) for item in workflow.active()["events"]] == [
+        ("superseded", "14:10"), ("confirmed", "14:20")]
+
+
+def test_laterality_change_requires_confirmation_and_preserves_original(workflow):
+    original, = record(workflow, "Patient reports right wrist pain.")
+    workflow.handle("Confirm.")
+    corrected, = record(workflow, "Correction, it was the left wrist.")
+    assert corrected["label"] == "left wrist pain"
+    assert corrected["verification"] == "pending"
+    assert workflow.active()["events"][0]["fields"]["laterality"] == "right"
+    assert corrected["relationships"] == [{"type": "corrects", "event_id": original["id"]}]
+
+
+def test_ambiguous_reassessment_does_not_borrow_a_body_site(workflow):
+    record(workflow, "Patient reports severe pain in the left shoulder and mild pain in the right wrist.")
+    event, = record(workflow, "The pain is getting worse.")
+    assert event["kind"] == "observation" and "referenced finding" in event["unresolved"]
+    assert "site" not in event["fields"] and "relationships" not in event
+    workflow.handle("Confirm.")
+    assert workflow.active()["events"][-1]["verification"] == "pending"
+
+
+def test_model_label_generic_pain_can_update_one_supported_finding(workflow):
+    original, = record(workflow, "Patient reports right wrist pain.")
+    text = "The pain has worsened."
+    workflow.extract = lambda _: [Entity("finding", "CLINICAL_FINDING", "pain", 4, 8, "fixture", "1")]
+    changed, = record(workflow, text)
+    assert changed["label"] == original["label"]
+    assert changed["fields"]["change"] == "worsened"
+    assert changed["relationships"] == [{"type": "reassesses", "event_id": original["id"]}]
+
+
+def test_temporal_proximity_does_not_create_a_causal_link(workflow):
+    record(workflow, "At fourteen ten medication B five milligrams was given orally.")
+    event, = record(workflow, "Five minutes later the patient reported dizziness.")
+    assert event["clinical_time"] == "14:15"
+    assert [item["type"] for item in event["relationships"]] == ["temporally_follows"]
+
+
+def test_pending_correction_does_not_block_unrelated_dictation(workflow):
+    record(workflow, "Medication B was given by mouth.")
+    workflow.handle("Correct the last medication entry.")
+    event, = record(workflow, "The patient reports dizziness.")
+    assert event["kind"] == "finding" and event["label"] == "dizziness"
+    assert workflow.active()["correction_target"]
+
+
+def test_explicit_close_and_documentation_word_safety(workflow):
+    assert parse_intent("Finish the encounter.") == "close"
+    assert parse_intent("The caller asked us to finish the encounter.") is None
+    assert parse_intent("No, correct that.") == "correct_focus"
+    workflow.handle("Finish the encounter.")
+    workflow.handle("That's correct.")
+    assert workflow.active()["status"] == "active"
+    workflow.handle("Confirm close.")
+    assert workflow.current()["status"] == "closed"
+
+
+def test_simulated_values_have_encounter_and_signal_provenance(workflow):
+    workflow.handle("Connect simulator.")
+    workflow.add_measurements(measurements(2, "changing-readings"))
+    device = next(item for item in workflow.active()["events"] if item["label"] == "SpO2")
+    assert device["fields"]["value"] is None and device["simulation"]["signal_quality"] == "weak"
+    assert device["simulation"]["encounter_id"] == workflow.active_id
+    assert all(item["resource"]["resourceType"] != "Observation"
+               for item in fhir_lite(workflow.active(), "fixture", "2026-12-09")["entry"])
+    assert report_status(workflow.active()) == "DRAFT / UNRESOLVED"
+
+
+def capture_without_device():
+    capture = Capture.__new__(Capture)
+    capture.frames = Queue(maxsize=1)
+    capture.enabled = Event()
+    capture.enabled.set()
+    capture.gate = Lock()
+    capture.lost = False
+    return capture
+
+
+def test_playback_gate_rejects_echo_and_does_not_discard_queued_user_audio():
+    capture = capture_without_device()
+    pcm = np.ones(CHUNK, dtype=np.int16).tobytes()
+    status = SimpleNamespace(input_overflow=False)
+    capture._receive(pcm, CHUNK, None, status)
+    assert not capture.suspend_for_playback()
+    assert capture.next(0) is not None
+    assert capture.suspend_for_playback()
+    capture._receive(pcm, CHUNK, None, status)
+    assert capture.next(0) is None
+    capture.resume_buffering()
+    capture._receive(pcm, CHUNK, None, status)
+    assert capture.next(0) is not None
+
+
+def test_overflow_is_latched_and_discards_discontinuous_buffer():
+    capture = capture_without_device()
+    pcm = np.ones(CHUNK, dtype=np.int16).tobytes()
+    status = SimpleNamespace(input_overflow=False)
+    capture._receive(pcm, CHUNK, None, status)
+    capture._receive(pcm, CHUNK, None, status)
+    assert capture.take_loss() and capture.next(0) is None
+    assert not capture.take_loss()
+
+
+def test_failed_inference_and_export_do_not_announce_success(workflow, tmp_path):
+    worker = Worker(Settings(tmp_path, tmp_path), listen=False)
+    worker.current = workflow.active()
+    replies = []
+    heard = []
+    worker.response.connect(replies.append)
+    worker.transcript.connect(heard.append)
+    pcm = Utterance(np.zeros(CHUNK, dtype=np.int16), "fixture")
+
+    def failed(*args):
+        raise RuntimeError("local fixture failure")
+
+    worker.service = SimpleNamespace(route=failed, encounters=workflow)
+    worker.process(pcm, "synthetic_audio")
+    assert not heard and "could not finish" in replies[-1]
+    assert not workflow.active()["events"]
+    worker.service = SimpleNamespace(route=lambda *_: (Reply("Encounter closed.", "closed"), {}),
+                                     export=failed, encounters=workflow)
+    worker.publish = lambda: None
+    worker.process(pcm, "synthetic_audio")
+    assert "could not finish" in replies[-1] and "generated" not in replies[-1]
+
+
+def test_truncated_utterance_is_audited_before_inference(workflow, tmp_path):
+    worker = Worker(Settings(tmp_path, tmp_path), listen=False)
+    worker.segmenter = SimpleNamespace(reset=lambda: None)
+    worker.service = SimpleNamespace(encounters=workflow, wake=SimpleNamespace(reset=lambda: None))
+    worker.process(Utterance(np.zeros(CHUNK, dtype=np.int16), "fixture", truncated=True))
+    assert workflow.store.audit(workflow.active_id)[-1]["action"] == "audio_capture_interrupted"
+    assert not workflow.active()["events"]
+
+
+def test_segmenter_remembers_tail_of_the_frame_it_finishes():
+    detector = SimpleNamespace(frame_size=512, reset=lambda: None, score=lambda samples: float(bool(samples.any())))
+    segmenter = Segmenter(detector, silence_seconds=0.032)
+    voiced = np.ones(3 * 512, dtype=np.int16)
+    assert segmenter.feed(Frame(voiced, "fixture", received_tick=2.0)) is None
+    result = segmenter.feed(Frame(np.zeros(700, dtype=np.int16), "fixture", received_tick=3.0))
+    assert result and result.speech_end_tick == 2.0 and not result.truncated
+    assert len(segmenter.remainder) == 188

@@ -17,6 +17,10 @@ class Settings:
     wake_phrase: str = "Hey Jarvis"
     wake_threshold: float = 0.5
     silence_seconds: float = 0.8
+    follow_up_seconds: float = 12
+    encounter_listen_seconds: float = 45
+    simulator_scenario: str = "transport-demo"
+    simulator_interval_seconds: float = 12
 
     @classmethod
     def local(cls) -> Settings:

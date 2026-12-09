@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from app.settings import Settings
+from app.simulator import SCENARIOS
 
 
 def main() -> int:
@@ -19,10 +20,19 @@ def main() -> int:
     parser.add_argument("--microphone", type=int)
     parser.add_argument("--wake-model", default="hey_jarvis_v0.1.onnx")
     parser.add_argument("--wake-phrase", default="Hey Jarvis")
+    parser.add_argument("--follow-up-seconds", type=float, default=12, help="Idle time for standby follow-up")
+    parser.add_argument("--encounter-listen-seconds", type=float, default=45, help="Idle time within an encounter")
+    parser.add_argument("--simulator-scenario", choices=tuple(SCENARIOS), default="transport-demo")
+    parser.add_argument("--simulator-interval", type=float, default=12, help="Seconds between simulator samples")
     parser.add_argument("--self-test", type=Path, metavar="JSON", help="Run an offline local model check and exit")
     args = parser.parse_args()
+    if not all(1 <= value <= 1800 for value in (
+            args.follow_up_seconds, args.encounter_listen_seconds, args.simulator_interval)):
+        parser.error("Listening durations and the simulator interval must be between 1 and 1800 seconds.")
     settings = replace(Settings.local(), asr_device=args.device, compute=args.compute, microphone=args.microphone,
-                       wake_model=args.wake_model, wake_phrase=args.wake_phrase)
+                       wake_model=args.wake_model, wake_phrase=args.wake_phrase,
+                       follow_up_seconds=args.follow_up_seconds, encounter_listen_seconds=args.encounter_listen_seconds,
+                       simulator_scenario=args.simulator_scenario, simulator_interval_seconds=args.simulator_interval)
     if args.self_test:
         try:
             from app.diagnostics import block_python_network, validate

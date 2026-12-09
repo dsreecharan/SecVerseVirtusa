@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict
 from pathlib import Path
+from time import monotonic
 
 from app.audio.capture import Utterance
 from app.audio.models import Piper, Silero, WakeWord, Whisper
@@ -24,11 +25,17 @@ class VoiceService:
         self.whisper.transcribe(self.piper.sample("SecVerse is ready."))
         progress("Loading four local clinical models")
         self.models = ClinicalModels(settings)
+        self.models.extract("Clinical inference startup check.")
+        self.models.clear_cached_transcript()
         self.store = Store(settings.data)
         self.encounters = Encounters(self.store, self.models.extract)
 
     def route(self, audio: Utterance, source: str = "microphone") -> tuple[Reply, dict]:
+        if audio.truncated:
+            raise ValueError("The utterance exceeded the capture limit before speech ended.")
+        began = monotonic()
         output = self.whisper.transcribe(audio.pcm)
+        transcribed = monotonic()
         prefix = r"[,\s]+".join(map(re.escape, self.settings.wake_phrase.split()))
         text = re.sub(r"^\s*" + prefix + r"\b[\s,.!?]+", "", output.text, flags=re.I).strip()
         evidence = {
@@ -36,7 +43,14 @@ class VoiceService:
             "asr": {"model": "deepdml/faster-whisper-large-v3-turbo-ct2", **asdict(output)},
         }
         verification = self.encounters.handle(text, evidence) if text else Reply("Please state the command or details.")
-        return verification, evidence["asr"]
+        if verification.operation == "closed":
+            self.models.clear_cached_transcript()
+        finished = monotonic()
+        metrics = {**evidence["asr"], "capture_to_reply_ms": (
+            round((finished - audio.speech_end_tick) * 1000) if audio.speech_end_tick is not None else None),
+                   "route_ms": round((finished - began) * 1000),
+                   "clinical_and_store_ms": round((finished - transcribed) * 1000)}
+        return verification, metrics
 
     def export(self, encounter_id: str | None = None) -> Export:
         target = encounter_id or self.encounters.last_id

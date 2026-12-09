@@ -50,6 +50,7 @@ class ClinicalModels:
         settings.asset("clinical/findings-ner/transformer/model")
         self.findings = spacy.load(findings)
         self.findings_version = self._revision(findings, "meta.json")
+        self._last_extraction: tuple[str, tuple[Entity, ...]] | None = None
 
     @staticmethod
     def _revision(directory: Path, filename: str) -> str:
@@ -60,6 +61,8 @@ class ClinicalModels:
         return str(local.get("version") or "local checkpoint")
 
     def extract(self, text: str) -> list[Entity]:
+        if self._last_extraction and text == self._last_extraction[0]:
+            return list(self._last_extraction[1])
         entities = []
         for kind, (runner, version) in self.pipelines.items():
             for match in runner(text, stride=32):
@@ -69,4 +72,9 @@ class ClinicalModels:
         for span in self.findings(text).ents:
             entities.append(Entity("finding", span.label_, span.text, span.start_char, span.end_char,
                                    CLINICAL_MODELS["finding"], self.findings_version))
-        return sorted(entities, key=lambda entity: (entity.start, entity.end, entity.kind))
+        entities.sort(key=lambda entity: (entity.start, entity.end, entity.kind))
+        self._last_extraction = text, tuple(entities)
+        return entities
+
+    def clear_cached_transcript(self) -> None:
+        self._last_extraction = None

@@ -157,12 +157,24 @@ def validate(settings: Settings, benchmark: bool) -> dict:
         engine = ClinicalModels(settings)
         start = perf_counter()
         entities = [asdict(entity) for entity in engine.extract(EXAMPLE)]
+        first_ms = round((perf_counter() - start) * 1000)
         counts = {kind: sum(item["kind"] == kind for item in entities)
                   for kind in ("medication", "procedure", "finding", "vital")}
         if not all(counts.values()):
             raise RuntimeError(f"Clinical smoke test missing model entities: {counts}")
-        return {"provider": "CPU / PyTorch", "inference_ms": round((perf_counter() - start) * 1000),
-                "counts": counts, "entities": entities}
+        start = perf_counter()
+        repeated = [asdict(entity) for entity in engine.extract(EXAMPLE)]
+        repeat_ms = round((perf_counter() - start) * 1000, 3)
+        if repeated != entities:
+            raise RuntimeError("Exact-repeat inference cache changed the extracted entities")
+        starts = []
+        for sample in ("The patient reports dizziness.", "A splint was applied on the right wrist.",
+                       "The patient denies nausea and reports left ankle pain."):
+            start = perf_counter()
+            engine.extract(sample)
+            starts.append(round((perf_counter() - start) * 1000))
+        return {"provider": "CPU / PyTorch", "inference_ms": first_ms, "warm_distinct_ms": starts,
+                "exact_repeat_ms": repeat_ms, "counts": counts, "entities": entities}
 
     run("clinical", clinical)
     return output

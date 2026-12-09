@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.encounters import PENDING, describe
+from app.reporting import clinical_clock, timeline_order
 from app.settings import Settings
 from app.worker import Worker
 
@@ -290,6 +291,17 @@ class Window(QMainWindow):
         layout.addWidget(self.timeline_status)
         self.timeline = table(("Clinical time", "Type", "Documentation", "Verification"), 2)
         layout.addWidget(self.timeline, 1)
+        self.evidence_toggle = QPushButton("Show selected entry evidence")
+        self.evidence_toggle.setCheckable(True)
+        self.evidence_panel = QPlainTextEdit()
+        self.evidence_panel.setReadOnly(True)
+        self.evidence_panel.setMaximumHeight(210)
+        self.evidence_panel.setPlaceholderText("Select a clinical entry to examine its evidence.")
+        self.evidence_panel.hide()
+        self.evidence_toggle.toggled.connect(self.evidence_panel.setVisible)
+        self.timeline.itemSelectionChanged.connect(self.inspect_event)
+        layout.addWidget(self.evidence_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.evidence_panel)
 
     def build_voice(self, demonstration: bool) -> None:
         layout = self.page()
@@ -442,7 +454,12 @@ class Window(QMainWindow):
 
     def add_transcript(self, evidence: dict) -> None:
         self.ready_label.setText(f"Local models ready   •   Whisper {evidence['device']}   •   4 local clinical models")
-        self.voice_log.appendPlainText(f"{evidence['device']}   |   {evidence['elapsed_ms']} ms\n{evidence['text']}\n")
+        timing = f"Whisper {evidence['elapsed_ms']} ms"
+        if evidence.get("clinical_and_store_ms") is not None:
+            timing += f"  ·  Route and store {evidence['clinical_and_store_ms']} ms"
+        if evidence.get("capture_to_reply_ms") is not None:
+            timing += f"  ·  Last speech frame to reply {evidence['capture_to_reply_ms']} ms"
+        self.voice_log.appendPlainText(f"{evidence['device']}  |  {timing}\n{evidence['text']}\n")
 
     def tick(self) -> None:
         record = self.current
@@ -456,7 +473,10 @@ class Window(QMainWindow):
             readings = [event for event in record["events"] if event["kind"] == "device"]
             last = datetime.fromisoformat(readings[-1]["received_at"]) if readings else datetime.now(timezone.utc)
             age = max(0, round((datetime.now(timezone.utc) - last).total_seconds()))
-            self.monitor_status.setText(f"Synthetic device connected  •  {'Stale' if age > 30 else 'Latest sample'} {age}s")
+            stale_after = max(5, self.settings.simulator_interval_seconds * 2.5)
+            self.monitor_status.setText(
+                f"Synthetic device connected  •  {self.settings.simulator_scenario}  •  "
+                f"{'Stale' if age > stale_after else 'Latest sample'} {age}s")
         else:
             self.monitor_status.setText("Synthetic device disconnected")
 
@@ -471,10 +491,23 @@ class Window(QMainWindow):
         self.encounter_metric.setText(record["patient"]["id"] if record and record["status"] != "closed" else
                                       "No open encounter")
         self.pending_metric.setText(str(sum(item["verification"] in PENDING for item in events)))
-        rows = [(local_clock(item.get("clinical_time")), item["kind"].capitalize(), describe(item),
-                 item["verification"].capitalize()) for item in events if item["kind"] != "device"]
-        fill_table(self.recent, list(reversed(rows[-8:])))
-        fill_table(self.timeline, list(reversed(rows)))
+        def display(item):
+            return clinical_clock(item), item["kind"].capitalize(), describe(item), item["verification"].capitalize()
+
+        documented = [item for item in events if item["kind"] != "device"]
+        fill_table(self.recent, [display(item) for item in reversed(documented[-8:])])
+        selected = self.timeline.item(self.timeline.currentRow(), 0)
+        selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+        ordered = sorted(documented, key=timeline_order)
+        self.timeline.blockSignals(True)
+        fill_table(self.timeline, [display(item) for item in ordered])
+        self.timeline.clearSelection()
+        for index, item in enumerate(ordered):
+            self.timeline.item(index, 0).setData(Qt.ItemDataRole.UserRole, item["id"])
+            if item["id"] == selected_id:
+                self.timeline.selectRow(index)
+        self.timeline.blockSignals(False)
+        self.inspect_event()
         source_id = record["utterances"][-1]["id"] if record and record["utterances"] else None
         entity_rows = sorted({(part["kind"].capitalize(), part["label"], part["text"])
                               for item in events if source_id and item["utterance_id"] == source_id
@@ -493,6 +526,24 @@ class Window(QMainWindow):
         fill_table(self.device_history, list(reversed(history)))
         self.update_trace()
         self.tick()
+
+    def inspect_event(self) -> None:
+        selected = self.timeline.item(self.timeline.currentRow(), 0)
+        event_id = selected.data(Qt.ItemDataRole.UserRole) if selected and self.timeline.selectedItems() else None
+        record = self.current or {}
+        event = next((item for item in record.get("events", []) if item["id"] == event_id), None)
+        if not event:
+            self.evidence_panel.clear()
+            return
+        utterance = next((item for item in record.get("utterances", []) if item["id"] == event["utterance_id"]), {})
+        evidence = {
+            "utterance": utterance.get("transcript"),
+            "model_entities": event.get("entities", []),
+            "event": {key: event.get(key) for key in ("label", "kind", "assertion", "reported_by", "fields", "span",
+                                                     "assertion_span", "time_source", "relationships", "unresolved",
+                                                     "documentation_quality", "verification")},
+        }
+        self.evidence_panel.setPlainText(json.dumps(evidence, indent=2, ensure_ascii=False))
 
     def update_trace(self) -> None:
         events = self.current["events"] if self.current else []

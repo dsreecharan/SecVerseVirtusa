@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -34,15 +35,23 @@ class Export:
 def report_status(record: dict) -> str:
     verified = any(event["verification"] == "confirmed" for event in record["events"])
     pending = any(event["verification"] in PENDING
-                  or (event["verification"] == "confirmed" and event["assertion"] == "uncertain")
+                  or (event["verification"] == "confirmed" and (event["assertion"] in {"uncertain", "unknown"}
+                                                                  or event["unresolved"]))
                   for event in record["events"])
     return "REVIEWED" if record["status"] == "closed" and verified and not pending else "DRAFT / UNRESOLVED"
 
 
-def event_line(event: dict) -> str:
-    time = event.get("clinical_time") or "Time unknown"
+def clinical_clock(event: dict) -> str:
+    time = event.get("clinical_time") or event.get("time_expression") or "Time unknown"
+    if day := event.get("clinical_day_offset"):
+        time += f" ({day:+d} day)"
     if event.get("time_source") == "relative_to_stated_clock":
         time += " (relative)"
+    return time
+
+
+def event_line(event: dict) -> str:
+    time = clinical_clock(event)
     if event["kind"] == "device":
         value = event["fields"]["value"]
         reading = f"{value} {event['fields']['unit']}" if value is not None else "unavailable, poor signal"
@@ -57,7 +66,8 @@ def vital_value(event: dict) -> str:
         time = datetime.fromisoformat(raw_time).astimezone(timezone.utc).strftime("%H:%M:%S UTC")
     else:
         time = raw_time or "time unknown"
-    value = f"{fields['value']} {fields['unit']}" if fields.get("value") is not None else "unavailable"
+    value = (f"{fields['value']} {fields.get('unit', '(unit unrecorded)')}"
+             if fields.get("value") is not None else "unavailable")
     return f"{value} ({time})"
 
 
@@ -82,26 +92,40 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
                             splitLongWords=True)
     small = ParagraphStyle("Meta", parent=normal, fontSize=9, leading=12, textColor=GRAY)
     y = height - 130
+    overflow = False
 
     def write(text, style=normal):
-        nonlocal y
+        nonlocal y, overflow
         paragraph = Paragraph(escape(text), style)
         _, used = paragraph.wrap(usable, height)
         if y - used < 78:
+            overflow = True
             return False
         paragraph.drawOn(page, margin, y - used)
         y -= used + 5
         return True
 
     def heading(label):
-        nonlocal y
+        nonlocal y, overflow
+        if y < 117:
+            overflow = True
+            return False
         y -= 12
         page.setFillColor(TEAL)
         page.setFont("Helvetica-Bold", 10)
         page.drawString(margin, y, label.upper())
         y -= 8
+        return True
 
-    write(f"Patient {record['patient']['id']}   |   Encounter {record['id']}")
+    patient = record["patient"]
+    write(f"Patient {patient['id']}   |   Encounter {record['id']}")
+    demographics = []
+    if patient.get("provisional_identifier"):
+        demographics.append(f"Provisional ID {patient['provisional_identifier']}")
+    if patient.get("age"):
+        demographics.append(f"Reported age {patient['age']} years")
+    if demographics:
+        write("   /   ".join(demographics), small)
     closed = record["closed_at"] or "Open"
     write(f"Transport documentation opened {record['started_at']}  /  Closed {closed}", small)
 
@@ -109,13 +133,26 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     pending = [event for event in events if event["verification"] in PENDING]
     confirmed = [event for event in events if event["verification"] == "confirmed"]
     device = [event for event in events if event["kind"] == "device"]
-    observations = [event for event in confirmed if event["kind"] in {"finding", "observation"}]
-    overflow = False
+    observations = [event for event in confirmed if event["kind"] in {"finding", "observation"}
+                    and not event["fields"].get("category") and event["assertion"] != "historical"]
+    background = (
+        ("Incident", [item for item in confirmed if item["fields"].get("category") == "incident"]),
+        ("History", [item for item in confirmed if item["fields"].get("category") == "history"
+                     or item["assertion"] == "historical"]),
+        ("Allergies", [item for item in confirmed if item["fields"].get("category") == "allergies"]),
+    )
+    if any(items for _, items in background) and heading("Incident, history and allergies"):
+        for title, items in background:
+            if items:
+                statement = items[-1]["text"]
+                statement = re.sub(rf"^{title}[\s:,.]+", "", statement, flags=re.I)
+                write(f"{title}  " + (statement[:185] + "..." if len(statement) > 185 else statement), small)
+                overflow |= len(items) > 1 or len(statement) > 185
     heading("Presenting condition and latest assessment")
     if observations:
         beginning = describe(observations[0])
         write("Initial  " + (beginning[:270] + "..." if len(beginning) > 270 else beginning))
-        overflow = len(beginning) > 270
+        overflow |= len(beginning) > 270
         if len(observations) > 1:
             latest = describe(observations[-1])
             write("Latest  " + (latest[:270] + "..." if len(latest) > 270 else latest))
@@ -127,8 +164,22 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     unresolved = Counter(field.replace("_", " ") for event in pending for field in event["unresolved"])
     if unresolved:
         write("Missing fields  " + ", ".join(f"{field} ({count})" for field, count in sorted(unresolved.items())))
-    if device or any(event["kind"] == "vital" for event in confirmed):
-        heading("Initial and latest recorded measurements")
+    interventions = [item for item in confirmed if item["kind"] in {"procedure", "medication"}
+                     and item["assertion"] != "historical"]
+    intervention_summary = sorted(interventions, key=timeline_order)[:4]
+    reassessments = [item for item in confirmed if any(
+        rel["type"] in {"reassesses", "reportedly_associated_with"} for rel in item.get("relationships", []))]
+    reactions = [item for item in events if item["fields"].get("category") == "reaction"]
+    course = reassessments[-1:] + reactions[-2:]
+    if interventions and heading("Documented medications and procedures"):
+        for event in intervention_summary:
+            write(event_line(event), small)
+        overflow |= len(interventions) > 4
+    if course and heading("Changes and reported concerns"):
+        for event in course:
+            write(event_line(event), small)
+        overflow |= len(reassessments) > 1 or len(reactions) > 2
+    if (device or any(event["kind"] == "vital" for event in confirmed)) and heading("Initial and latest measurements"):
         spoken = [event for event in confirmed if event["kind"] == "vital"]
         for source, readings in (("Documented", spoken), ("SIMULATED", device)):
             labels = {}
@@ -138,13 +189,20 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
                 latest = f"  /  Latest {vital_value(samples[-1])}" if len(samples) > 1 else ""
                 if not write(f"{source}  |  {measurement}  |  Initial {vital_value(samples[0])}{latest}", small):
                     overflow = True
-    heading("Encounter timeline")
+    show_timeline = heading("Encounter timeline")
     shown = 0
-    for event in (event for event in events if event["kind"] != "device"):
-        if not write(event_line(event)):
-            overflow = True
-            break
-        shown += 1
+    if show_timeline:
+        already_listed = {item["id"] for item in intervention_summary + course}
+        for event in sorted(events, key=timeline_order):
+            if event["kind"] == "device" or event["id"] in already_listed:
+                continue
+            if event["verification"] == "confirmed" and event["fields"].get("category") in {
+                "demographics", "incident", "history", "allergies"
+            }:
+                continue
+            if not write(event_line(event)):
+                break
+            shown += 1
     if shown == 0 and not overflow:
         write("No dictated entries.")
     if len(device) > 2:
@@ -163,14 +221,31 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     return overflow
 
 
+def timeline_order(event: dict) -> tuple:
+    clock = event.get("clinical_time")
+    if clock and len(clock) == 5 and event["assertion"] != "historical":
+        return 0, event.get("clinical_day_offset", 0), clock
+    return 1, 0, event["created_at"]
+
+
 def supplement_pdf(path: Path, record: dict) -> None:
     style = ParagraphStyle("Supplement", fontName="Helvetica", fontSize=10, leading=14, splitLongWords=True)
     header = ParagraphStyle("SupplementTitle", parent=style, fontName="Helvetica-Bold", fontSize=17, leading=22)
     content = [Paragraph("Detailed encounter record", header),
                Paragraph(escape(f"Synthetic patient {record['patient']['id']}"), style), Spacer(1, 12)]
     for event in record["events"]:
-        content.extend((Paragraph(escape(event_line(event)), style), Spacer(1, 8)))
-    SimpleDocTemplate(str(path), pagesize=A4, leftMargin=42, rightMargin=42).build(content)
+        content.append(Paragraph(escape(event_line(event)), style))
+        if event["kind"] != "device" and event["kind"] != "observation":
+            content.append(Paragraph(escape("Source: " + event["text"]), style))
+        content.append(Spacer(1, 8))
+    def footer(canvas, doc):
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(GRAY)
+        canvas.drawString(42, 30, f"SecVerse  /  Synthetic patient {record['patient']['id']}")
+        canvas.drawRightString(A4[0] - 42, 30, str(doc.page))
+
+    SimpleDocTemplate(str(path), pagesize=A4, leftMargin=42, rightMargin=42).build(
+        content, onFirstPage=footer, onLaterPages=footer)
 
 
 def fhir_lite(record: dict, export_id: str, timestamp: str) -> dict:
@@ -183,7 +258,7 @@ def fhir_lite(record: dict, export_id: str, timestamp: str) -> dict:
          "period": {"start": record["started_at"], **({"end": record["closed_at"]} if record["closed_at"] else {})}},
     ]
     for event in record["events"]:
-        if event["verification"] != "confirmed":
+        if event["verification"] != "confirmed" or event["unresolved"]:
             continue
         common = {"id": event["id"], "subject": {"reference": patient_url}}
         kind, assertion = event["kind"], event["assertion"]
@@ -205,7 +280,7 @@ def fhir_lite(record: dict, export_id: str, timestamp: str) -> dict:
         else:
             continue
         if event.get("clinical_time"):
-            resource["note"] = [{"text": f"Stated time {event['clinical_time']} ({event['time_source']})."}]
+            resource["note"] = [{"text": f"Stated time {clinical_clock(event)}."}]
         resources.append(resource)
     return {"resourceType": "Bundle", "id": export_id, "type": "collection", "timestamp": timestamp,
             "meta": {"tag": [{"code": "fhir-lite", "display": "FHIR-lite / not validated as FHIR R4"},

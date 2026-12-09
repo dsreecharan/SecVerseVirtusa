@@ -44,8 +44,12 @@ class Worker(QThread):
         self.mic_retry_at = 0.0
         self.measure_at = 0.0
         self.measure_step = 0
+        self.measure_key = None
         self.last_problem = ""
         self.print_in_progress = False
+        self.pending_voice = ""
+        self.coalesced_voice = False
+        self.repeat_after_loss = False
 
     def submit(self, operation: str, value=None) -> None:
         self.commands.put((operation, value))
@@ -64,6 +68,7 @@ class Worker(QThread):
                 self.check_command()
                 self.simulate()
                 self.read_microphone()
+                self.play_when_idle()
         except Exception as error:
             self.problem.emit(f"{type(error).__name__}: {error}")
             self.state.emit("Runtime unavailable")
@@ -97,6 +102,7 @@ class Worker(QThread):
                 self.listen = bool(value)
                 if not self.listen:
                     self.close_capture()
+                    self.pending_voice = ""
                     self.level.emit(0)
                     self.state.emit("Microphone off")
             elif operation == "listen":
@@ -117,6 +123,8 @@ class Worker(QThread):
                 self.service.encounters.handle("connect simulator" if value else "disconnect simulator")
             elif operation == "print_result":
                 self.print_in_progress = False
+                if self.capture:
+                    self.capture.resume_buffering()
                 self.speak(value)
             elif operation == "sample" and self.demonstration:
                 from app.storage import utc_now
@@ -129,24 +137,39 @@ class Worker(QThread):
     def simulate(self) -> None:
         if not self.current or not self.current["simulator_connected"] or self.current["status"] != "active":
             self.measure_at = 0.0
-            if not self.current or not self.current["simulator_connected"]:
-                self.measure_step = 0
+            self.measure_key = None
             return
+        key = (self.current["id"], self.settings.simulator_scenario)
+        if key != self.measure_key:
+            self.measure_key = key
+            self.measure_step = 1 + max((item["simulation"]["sequence"] for item in self.current["events"]
+                                         if item.get("simulation", {}).get("scenario") == key[1]), default=-1)
         now = monotonic()
         if now < self.measure_at:
             return
         try:
-            self.service.encounters.add_measurements(measurements(self.measure_step))
+            self.service.encounters.add_measurements(measurements(self.measure_step, key[1]))
             self.measure_step += 1
             self.publish()
         except (OSError, RuntimeError, sqlite3.Error) as error:
             self.problem.emit(f"Synthetic monitor: {error}")
-        self.measure_at = now + 12
+        self.measure_at = now + self.settings.simulator_interval_seconds
 
-    def arm(self) -> None:
-        self.segmenter.reset()
-        self.listening_until = monotonic() + 8
-        self.state.emit("Listening for command or dictation")
+    def arm(self, *, reset: bool = True) -> None:
+        if reset:
+            self.segmenter.reset()
+        active = self.current and self.current["status"] == "active"
+        verifying = active and (self.current.get("focus") or self.current.get("close_requested"))
+        window = self.settings.encounter_listen_seconds if active else self.settings.follow_up_seconds
+        self.listening_until = monotonic() + window
+        self.state.emit("Verification listening" if verifying else
+                        "Encounter listening" if active else "Follow-up listening")
+
+    def standby(self) -> None:
+        self.listening_until = 0
+        self.service.wake.reset()
+        paused = self.current and self.current["status"] == "paused"
+        self.state.emit("Paused · say the wake phrase to resume" if paused else "Wake-word listening")
 
     def read_microphone(self) -> None:
         if not self.listen or self.print_in_progress:
@@ -171,20 +194,19 @@ class Worker(QThread):
         except sd.PortAudioError as error:
             self.microphone_error(f"Microphone interrupted: {error}")
             return
+        if self.capture.take_loss():
+            self.input_loss("microphone buffer overflow")
+            return
         frame = self.capture.next(0.08)
         if frame is None:
             return
         if frame.gap:
-            self.segmenter.reset()
-            self.service.wake.reset()
-            self.state.emit("Audio interrupted; waiting for a continuous signal")
+            self.input_loss("discontinuous audio frames")
             return
         self.level.emit(min(100, int(np.sqrt(np.mean(frame.pcm.astype(np.float32) ** 2)) / 100)))
         if self.listening_until:
             if now > self.listening_until and not self.segmenter.started:
-                self.listening_until = 0
-                self.service.wake.reset()
-                self.state.emit("Wake-word listening")
+                self.standby()
             else:
                 utterance = self.segmenter.feed(frame)
                 if utterance is not None:
@@ -197,15 +219,30 @@ class Worker(QThread):
     def microphone_error(self, message: str) -> None:
         if message != self.last_problem:
             self.problem.emit(message)
+            if self.capture is not None:
+                self.input_loss("microphone disconnected")
             self.last_problem = message
         self.state.emit("Waiting for microphone")
         self.close_capture()
         self.mic_retry_at = monotonic() + 3
 
+    def input_loss(self, reason: str) -> None:
+        self.segmenter.reset()
+        self.service.wake.reset()
+        try:
+            self.service.encounters.log_audio_failure(reason)
+        except (OSError, RuntimeError, sqlite3.Error) as error:
+            self.problem.emit(f"Could not write audio interruption to the audit: {error}")
+        message = "Audio interrupted. Please repeat the affected utterance."
+        self.problem.emit(message)
+        self.repeat_after_loss = True
+        self.speak(message, play=self.listen)
+
     def process(self, utterance: Utterance, source: str = "microphone") -> None:
-        self.state.emit("Processing local audio")
-        if self.capture:
-            self.capture.enabled.clear()
+        if utterance.truncated:
+            self.input_loss("utterance reached its time limit before speech ended")
+            return
+        self.state.emit("Processing · microphone buffering" if self.capture else "Processing local audio")
         try:
             reply, evidence = self.service.route(utterance, source)
             self.transcript.emit(evidence)
@@ -215,6 +252,10 @@ class Worker(QThread):
                 self.report.emit(export)
                 if reply.operation == "print":
                     self.print_in_progress = True
+                    if self.capture:
+                        self.capture.stop_buffering()
+                        self.capture.clear()
+                    self.state.emit("Printing · microphone paused")
                     self.print_report.emit(str(export.folder / "handover.pdf"))
                     return
                 reply_text = f"{reply.text} Handover report generated. {export.status.replace('/', ', ')}."
@@ -226,21 +267,34 @@ class Worker(QThread):
             self.speak("SecVerse could not finish that action. Check the encounter before trying again.",
                        play=source == "microphone")
         finally:
-            if self.capture:
-                self.capture.clear()
-                self.capture.enabled.set()
             if self.listen and not self.print_in_progress:
-                self.arm()
+                if self.current and self.current["status"] == "paused":
+                    self.standby()
+                else:
+                    self.arm(reset=False)
             elif not self.listen:
                 self.state.emit("Microphone off")
 
     def speak(self, text: str, play: bool = True) -> None:
         self.response.emit(text)
-        if not text or not play:
+        if text and play:
+            self.coalesced_voice = self.coalesced_voice or bool(self.pending_voice)
+            self.pending_voice = text
+
+    def play_when_idle(self) -> None:
+        if not self.pending_voice or self.print_in_progress or self.segmenter.started:
             return
-        self.state.emit("Speaking")
-        if self.capture:
-            self.capture.enabled.clear()
+        if self.capture and not self.capture.suspend_for_playback():
+            return
+        text = self.pending_voice
+        if self.repeat_after_loss and not text.startswith("Audio interrupted."):
+            text = "Audio was interrupted. Please repeat the affected utterance. " + text
+        if self.coalesced_voice:
+            text = "Additional input was processed. " + text
+        self.pending_voice = ""
+        self.coalesced_voice = False
+        self.repeat_after_loss = False
+        self.state.emit("Speaking · microphone paused")
         try:
             self.service.piper.speak(text)
             self.stop.wait(0.25)
@@ -248,7 +302,9 @@ class Worker(QThread):
             self.problem.emit(f"Speaker playback: {error}")
         finally:
             if self.capture:
-                self.capture.clear()
-                self.capture.enabled.set()
+                self.capture.resume_buffering()
         if self.listen:
-            self.arm()
+            if self.current and self.current["status"] == "paused":
+                self.standby()
+            else:
+                self.arm()
