@@ -6,7 +6,7 @@ import json
 import wave
 from dataclasses import replace
 from pathlib import Path
-from time import perf_counter
+from time import monotonic, perf_counter, sleep
 
 import numpy as np
 
@@ -56,11 +56,17 @@ def local_sample(service: VoiceService, folder: Path, index: int, text: str) -> 
         return np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
 
 
-def segment(service: VoiceService, sample: np.ndarray) -> Utterance:
+def segment(service: VoiceService, sample: np.ndarray, *, realtime: bool = False) -> Utterance:
     detector = Segmenter(service.vad, service.settings.silence_seconds)
     samples = np.concatenate((np.zeros(3200, dtype=np.int16), sample, np.zeros(24000, dtype=np.int16)))
+    began = monotonic()
     for start in range(0, samples.size, 1280):
-        utterance = detector.feed(Frame(samples[start:start + 1280], utc_now()))
+        if realtime:
+            delay = began + min(start + 1280, samples.size) / RATE - monotonic()
+            if delay > 0:
+                sleep(delay)
+        utterance = detector.feed(Frame(samples[start:start + 1280], utc_now(),
+                                        received_tick=monotonic() if realtime else None))
         if utterance:
             return utterance
     raise RuntimeError("Silero did not segment the synthetic utterance")

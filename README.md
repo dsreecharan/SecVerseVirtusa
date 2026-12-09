@@ -60,10 +60,10 @@ Setup downloads the locked dependencies into `.venv`. Once the models are ready,
 
 ### Replay the synthetic demonstration
 
-This command synthesizes the scripted utterances with Piper and passes the resulting audio through the local speech and clinical pipeline. It prints the verification results and saves the handover under `data\competition-demo`.
+This command runs the 29-utterance Phase II ambulance scenario with Piper and the offline speech and clinical pipeline. It prints the verification results and saves the handover and exports under `data\competition-demo`.
 
 ```powershell
-.\.venv\Scripts\python.exe -m scripts.demo --block-network --output data\competition-demo
+.\.venv\Scripts\python.exe -m scripts.demo_phase2 --output data\competition-demo
 ```
 
 To try individual synthetic utterances in the desktop app, run `& '.\Run SecVerse.bat' --no-mic --synthetic-audio` and open **Voice intelligence**. Follow the [live demo guide](docs/demo.md) for the microphone workflow.
@@ -72,12 +72,12 @@ To try individual synthetic utterances in the desktop app, run `& '.\Run SecVers
 
 | Check | Result |
 | --- | --- |
-| Automated tests | **16 passed**, including corrections, encrypted persistence, audit tampering, and draft exports |
-| End-to-end synthetic demo | **20 utterances**, from wake detection through a reviewed handover |
-| Local model runtime | **11 primary asset hashes** checked. The packaged executable ran inference with Python networking blocked. |
-| Whisper on the RTX 5050 | **363–366 ms** on repeated mixed INT8/FP16 decodes of one 8.43-second synthetic passage |
+| Automated tests | **57 passed**, including scoped assertions, explicit confirmation, audio isolation, and encrypted persistence |
+| End-to-end synthetic demo | **29 utterances**, from wake detection through a draft handover with a deferred concern |
+| Local model runtime | **11 primary asset hashes** checked alongside offline inference |
+| Synthetic evaluation | **108 scenarios and 252 turns** compared with Phase I using identical clean WAVs |
 
-The timing measures Whisper decoding only. The small synthetic evaluation found gaps in procedure and finding extraction. Broader speaker, transport-noise, and printing checks remain part of the evaluation. [Verification and benchmark notes](docs/progress.md)
+Medication and vital extraction still miss the Phase II accuracy targets on synthetic speech. Human recording, transport noise, and printing checks remain pending. [Verification and benchmark notes](docs/progress.md)
 
 ## Data and deployment
 
