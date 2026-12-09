@@ -17,7 +17,8 @@
   <a href="#see-the-workflow">See the workflow</a> ·
   <a href="#run-on-windows">Run on Windows</a> ·
   <a href="docs/demo.md">Demo guide</a> ·
-  <a href="docs/progress.md">Verification</a>
+  <a href="docs/phase3-qualification.md">Verification</a> ·
+  <a href="docs/windows-release.md">Windows V1.0 release candidate</a>
 </p>
 
 ---
@@ -60,10 +61,10 @@ Setup downloads the locked dependencies into `.venv`. Once the models are ready,
 
 ### Replay the synthetic demonstration
 
-This command runs the 29-utterance Phase II ambulance scenario with Piper and the offline speech and clinical pipeline. It prints the verification results and saves the handover and exports under `data\competition-demo`.
+This command runs the 32-utterance Windows V1.0 ambulance scenario with Piper and the offline speech and clinical pipeline. It prints the verification results and saves the handover and exports under `data\competition-demo`.
 
 ```powershell
-.\.venv\Scripts\python.exe -m scripts.demo_phase2 --output data\competition-demo
+.\.venv\Scripts\python.exe -m scripts.demo_phase2 --v1 --output data\competition-demo
 ```
 
 To try individual synthetic utterances in the desktop app, run `& '.\Run SecVerse.bat' --no-mic --synthetic-audio` and open **Voice intelligence**. Follow the [live demo guide](docs/demo.md) for the microphone workflow.
@@ -72,12 +73,12 @@ To try individual synthetic utterances in the desktop app, run `& '.\Run SecVers
 
 | Check | Result |
 | --- | --- |
-| Automated tests | **57 passed**, including scoped assertions, explicit confirmation, audio isolation, and encrypted persistence |
-| End-to-end synthetic demo | **29 utterances**, from wake detection through a draft handover with a deferred concern |
+| Automated tests | **97 passed**, including scoped assertions, version-bound voice confirmation, and encrypted persistence |
+| End-to-end synthetic demo | **32 utterances**, from wake detection through a draft handover with a deferred concern |
 | Local model runtime | **11 primary asset hashes** checked alongside offline inference |
-| Synthetic evaluation | **108 scenarios and 252 turns** compared with Phase I using identical clean WAVs |
+| Synthetic evaluation | **108 regression scenarios** compared across three phases, plus **30 independent synthetic scenarios** |
 
-Medication and vital extraction still miss the Phase II accuracy targets on synthetic speech. Human recording, transport noise, and printing checks remain pending. [Verification and benchmark notes](docs/progress.md)
+The clean regression run measured 96.8% medication F1 and 94.4% strict encounter completion. The independent cohort and noisy audio report their own results. Human speech, representative transport noise, and physical printing remain pending. [Verification and benchmark notes](docs/phase3-qualification.md)
 
 ## Data and deployment
 

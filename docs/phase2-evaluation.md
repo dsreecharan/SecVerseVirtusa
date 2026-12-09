@@ -36,3 +36,5 @@ Use volunteer Indian English speakers reading the exact synthetic lines. Assign 
 ```
 
 The recorder saves mono 16-bit 16 kHz WAV files and the selected case manifest. Stop after each displayed line and confirm that it is audible before evaluating. Human measurements require these recordings. Synthetic audio and ordinary microphone-device checks remain separate evidence.
+
+For a licensed recording of the ambulance cabin, first confirm that it contains no identifiable speech. Supply a mono 16 kHz PCM16 WAV longer than the longest speech clip and pass `--noise-wav`, `--noise-source` with the source and license, and `--snr-db`. The evaluator mixes a reproducible segment for each turn and records the file hash. Keep recorded-noise results in their own output file.

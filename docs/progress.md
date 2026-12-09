@@ -1,5 +1,9 @@
 # Development progress
 
+## Phase III
+
+The Windows V1.0 release candidate adds offline medication terminology, more precise dose and vital parsing, version-bound live verification, and export integrity checks. The original synthetic cohort remains the cross-phase regression set. A separate 30-scenario set measures generalization to new wording and event structures. [Phase III outcomes and release gates](phase3-qualification.md) · [Windows release notes](windows-release.md)
+
 ## Phase II implementation
 
 - Clinical extraction binds doses, routes, anatomy, assertions, and time to the supporting statement. Patient context links reassessments and relative times to earlier events. Unresolved references and suspected reactions stay available for review.
