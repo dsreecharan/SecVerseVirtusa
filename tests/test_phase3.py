@@ -107,6 +107,18 @@ def test_possessive_summary_command_stays_out_of_the_record(workflow):
     assert workflow.active()["events"] == []
 
 
+@pytest.mark.parametrize("text, assertion", [
+    ("Aspirin wasn't administered.", "negated"),
+    ("Morphine couldn’t be given.", "negated"),
+    ("Ondansetron should be administered.", "planned"),
+    ("A splint was planned but it wasn't placed.", "planned"),
+    ("IV insertion wasn't attempted.", "negated"),
+])
+def test_contractions_and_future_qualifiers_never_create_completion(text, assertion):
+    row, = extract_events(text, [])
+    assert row["assertion"] == assertion
+
+
 def test_microphone_confirmation_is_bound_to_delivered_version(workflow):
     earlier = "2000-01-01T00:00:00+00:00"
     future = "2099-01-01T00:00:00+00:00"

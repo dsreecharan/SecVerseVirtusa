@@ -17,12 +17,15 @@ ACTION = re.compile(r"\b(?:gave|give|given|administer\w*|receiv\w+|performed|pla
                     r"inserted|started|completed|delivered|withheld|consider\w*|attempt\w*|plan\w*)\b", re.I)
 REPORT = re.compile(r"\b(?:denies|reports|states|notes|complains|reported|shows|observed)\b", re.I)
 FINDING_MODIFIERS = {"worse", "worsened", "better", "easier", "improved", "mild", "moderate", "severe"}
-NEGATION = re.compile(r"\b(?:no|denies|without|did not|(?:has|was|were) not|not given|not administered|"
-                      r"not performed|never)\b", re.I)
+CONTRACTED_NOT = r"(?:is|are|was|were|do|does|did|has|have|had|could|should|would|ca)n['’]t"
+NEGATION = re.compile(rf"\b(?:no|denies|without|(?:did|has|was|were|could|can|should|would) not|"
+                      rf"{CONTRACTED_NOT}|not given|not administered|not performed|never)\b", re.I)
 HISTORY = re.compile(r"\b(?:previously|yesterday|last night|history of|medical history|usually takes|last week)\b", re.I)
 UNCERTAIN = re.compile(r"\b(?:might|may|possible|possibly|suspect(?:ed)?|unclear|if|cannot rule out)\b", re.I)
-PLANNED = re.compile(r"\b(?:plan(?:ned|ning|s)?|will|intend(?:s)?|consider(?:ing|ed|s)?|prepare to)\b", re.I)
-INCOMPLETE = re.compile(r"\bnot (?:complete[dt]?|perform(?:ed)?|place[dt]?|insert(?:ed)?|start(?:ed)?)\b", re.I)
+PLANNED = re.compile(r"\b(?:plan(?:ned|ning|s)?|will|should|intend(?:s)?|consider(?:ing|ed|s)?|prepare to|"
+                     r"to be (?:given|administered|performed))\b", re.I)
+INCOMPLETE = re.compile(rf"\b(?:not|{CONTRACTED_NOT}) (?:complete[dt]?|perform(?:ed)?|place[dt]?|"
+                        rf"insert(?:ed)?|start(?:ed)?)\b", re.I)
 ATTEMPTED = re.compile(r"\battempt(?:ed|ing)\b", re.I)
 UNKNOWN_VITAL = re.compile(r"\b(?:unavailable|unknown|unable to (?:get|measure|obtain)|not (?:available|recorded|measured))\b",
                            re.I)
@@ -99,7 +102,7 @@ def classify(text: str, kind: str) -> str:
         return "unknown"
     if kind == "vital" and UNKNOWN_VITAL.search(text):
         return "unknown"
-    if kind in COMPLETED and re.search(r"\b(?:not|never) attempted\b", text, re.I):
+    if kind in COMPLETED and re.search(rf"\b(?:not|never|{CONTRACTED_NOT}) attempted\b", text, re.I):
         return "negated"
     if PLANNED.search(text) and INCOMPLETE.search(text):
         return "planned"
@@ -155,8 +158,8 @@ def points(text: str, entities: list[Entity] = ()) -> list[tuple[int, int]]:
             if not left or not right:
                 continue
             pivot = separator[0].casefold()
-            continuation = re.match(r"(?:has |was |were |did )?not (?:complete[dt]?|place[dt]?|perform(?:ed)?|"
-                                    r"insert(?:ed)?|start(?:ed)?)\b", right, re.I)
+            continuation = re.match(rf"(?:it )?(?:(?:has |was |were |did )?not|{CONTRACTED_NOT}) "
+                                    rf"(?:complete[dt]?|place[dt]?|perform(?:ed)?|insert(?:ed)?|start(?:ed)?)\b", right, re.I)
             explicit_head = re.match(rf"(?:the patient |patient )?(?:reports?|denies|observed|at\b|"
                                      rf"(?:{SEVERITY}) (?:pain|\w+ pain))\b", right, re.I)
             medicine = any(item.kind == "medication" and item.label == "DRUG_NAME"
