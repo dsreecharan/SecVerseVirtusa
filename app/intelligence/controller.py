@@ -6,7 +6,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from app.clinical.context import usable
-from app.clinical.events import extract_events
+from app.clinical.events import extract_events, points
 from app.clinical.models import Entity
 from app.encounters import Encounters, Reply, describe
 from app.intelligence.provider import Generation, IntelligenceProvider, MODEL_ID
@@ -176,7 +176,14 @@ class Controller:
         if "start" in operations and self.workflow.active_id:
             return Outcome(Reply("A patient record is already open. Finish it before starting another."),
                            operations, valid=False)
-        record_actions = [action for action in plan.a if isinstance(action, RecordAction)]
+        actions = plan.a
+        if "correct" in operations and len(actions) > 1:
+            if set(operations) != {"correct", "record"} or len(points(text)) != 1:
+                return Outcome(Reply("Please state the correction separately."), operations, valid=False)
+            # A correction and its repeated quote refer to the same source clause.
+            # Recording the quote again would replace the verification focus.
+            actions = [action for action in actions if action.op == "correct"]
+        record_actions = [action for action in actions if isinstance(action, RecordAction)]
         try:
             drafts = self.grounded_entries(text, record_actions) if record_actions else []
         except ValueError:
@@ -185,7 +192,7 @@ class Controller:
             return Outcome(Reply("Please state the observation again."), operations, valid=False)
         replies = []
         handled = []
-        for action in plan.a:
+        for action in actions:
             if action.op == "record" and ("record" in handled or not drafts):
                 continue
             current = self.workflow.active()

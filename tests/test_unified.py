@@ -138,6 +138,31 @@ def test_contextual_laterality_correction_keeps_original_and_requires_live_readb
     assert replacement["text"] == "Actually, it was the right one."
 
 
+def test_repeated_correction_quote_cannot_replace_the_review_focus(system):
+    step(system, "Open a fresh patient record.", {"op": "start"})
+    step(system, "Aspirin was administered by mouth.", {"op": "record", "quote": "Aspirin"})
+    _, _, workflow = system
+    original = workflow.active()["events"][0]
+
+    mixed = step(system, "Correction the dose was 50 mg. Patient reports nausea.", {"op": "correct"},
+                 {"op": "record", "quote": "Patient reports nausea"})
+    assert not mixed.valid
+    assert workflow.active()["events"] == [original]
+
+    text = "Correction the dose was 50 mg."
+    corrected = step(system, text, {"op": "correct"}, {"op": "record", "quote": text})
+    assert corrected.proposed == ("correct", "record")
+    assert corrected.handled == ("correct",)
+    workflow.mark_readback_delivered(corrected.reply.review_target)
+    step(system, "Confirm that entry.", {"op": "confirm"},
+         source={"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"})
+    retired, replacement = workflow.active()["events"]
+    assert retired["verification"] == "superseded"
+    assert replacement["fields"]["dose"] == "50"
+    assert replacement["supersedes"] == original["id"]
+    assert replacement["verification"] == "confirmed"
+
+
 def test_retrieval_is_confirmed_only_and_isolates_closed_encounters(system):
     step(system, "Open a fresh patient record.", {"op": "start"})
     step(system, "Blood pressure was 120 over 80 mmHg.", {"op": "record", "quote": "Blood pressure"})
