@@ -1,5 +1,9 @@
 # Development progress
 
+## Unified medical intelligence
+
+The Windows development branch uses resident MedASR and MedGemma with validated actions, raw evidence inspection, and version-bound spoken confirmation. The new report records the independent corpus results, local performance, and remaining qualification gaps. [Unified qualification](unified-qualification.md) · [Architecture](architecture.md)
+
 ## Phase III
 
 The Windows V1.0 release candidate adds offline medication terminology, more precise dose and vital parsing, version-bound live verification, and export integrity checks. The original synthetic cohort remains the cross-phase regression set. A separate 30-scenario set measures generalization to new wording and event structures. [Phase III outcomes and release gates](phase3-qualification.md) · [Windows release notes](windows-release.md)
