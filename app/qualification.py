@@ -65,4 +65,4 @@ def encounter_self_test(settings: Settings) -> dict:
         }
         return {"ok": all(checks.values()), "checks": checks, "transcripts": transcripts,
                 "startup_seconds": round(startup, 2), "export_ms": export_ms,
-                "provider": f"{service.whisper.device} / {service.whisper.compute}"}
+                "provider": f"MedASR {service.asr.device} / MedGemma {service.intelligence.backend}"}

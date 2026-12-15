@@ -341,6 +341,9 @@ class Window(QMainWindow):
         self.arm_button = self.button("Listen now", lambda: self.worker.submit("listen"), True)
         self.arm_button.setEnabled(False)
         toolbar.addWidget(self.arm_button)
+        self.interrupt_button = self.button("Stop reply", self.worker.interrupt_playback)
+        self.interrupt_button.setEnabled(False)
+        toolbar.addWidget(self.interrupt_button)
         toolbar.addWidget(label("Microphone input level", "Caption"))
         self.meter = QProgressBar()
         self.meter.setTextVisible(False)
@@ -460,6 +463,9 @@ class Window(QMainWindow):
     def connect_worker(self) -> None:
         worker = self.worker
         worker.state.connect(self.pipeline_state.setText)
+        worker.state.connect(lambda state: self.interrupt_button.setEnabled(state.startswith("Speaking")))
+        worker.playback_timing.connect(lambda delay: self.voice_log.appendPlainText(
+            f"Speech end to audio output estimate  ·  {delay:.0f} ms\n"))
         worker.level.connect(self.meter.setValue)
         worker.problem.connect(self.show_problem)
         worker.ready.connect(self.ready)
@@ -473,20 +479,22 @@ class Window(QMainWindow):
         worker.history.connect(self.show_history)
 
     def ready(self, detail: dict) -> None:
-        self.ready_label.setText(f"Local models ready   •   Whisper {detail['whisper']}   •   {detail['clinical']}")
+        self.ready_label.setText(f"Offline   •   MedASR {detail['asr'].upper()}   •   MedGemma {detail['intelligence']}")
         self.arm_button.setEnabled(self.mic_enabled.isChecked())
         self.mic_enabled.toggled.connect(self.arm_button.setEnabled)
         self.refresh.setEnabled(True)
         if detail["fallback"]:
-            self.show_problem("Whisper started on CPU after a CUDA failure. " + detail["fallback"])
+            self.show_problem("Local CPU fallback. " + detail["fallback"])
 
     def show_problem(self, message: str) -> None:
         self.warning.setText(message)
         self.warning.show()
 
     def add_transcript(self, evidence: dict) -> None:
-        self.ready_label.setText(f"Local models ready   •   Whisper {evidence['device']}   •   4 local clinical models")
-        timing = f"Whisper {evidence['elapsed_ms']} ms"
+        self.ready_label.setText(f"Offline   •   MedASR {evidence['device'].upper()}   •   MedGemma {evidence['intelligence_backend']}")
+        timing = f"MedASR {evidence['elapsed_ms']} ms"
+        if evidence.get("intelligence_ms") is not None:
+            timing += f"  ·  MedGemma {evidence['intelligence_ms']} ms"
         if evidence.get("clinical_and_store_ms") is not None:
             timing += f"  ·  Route and store {evidence['clinical_and_store_ms']} ms"
         if evidence.get("capture_to_reply_ms") is not None:
@@ -570,6 +578,7 @@ class Window(QMainWindow):
         utterance = next((item for item in record.get("utterances", []) if item["id"] == event["utterance_id"]), {})
         evidence = {
             "utterance": utterance.get("transcript"),
+            "raw_asr_transcript": utterance.get("asr", {}).get("raw_text"),
             "model_entities": event.get("entities", []),
             "event": {key: event.get(key) for key in ("label", "kind", "assertion", "reported_by", "fields", "span",
                                                      "assertion_span", "time_source", "relationships", "unresolved",

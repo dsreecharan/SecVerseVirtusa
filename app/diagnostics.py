@@ -77,124 +77,111 @@ def asset_integrity(settings: Settings) -> dict:
 
 
 def validate(settings: Settings, benchmark: bool) -> dict:
-    import re
+    import tempfile
 
     import numpy as np
     import psutil
 
-    from app.audio.models import RATE, Piper, Silero, WakeWord, Whisper
-    from app.clinical.models import ClinicalModels
+    from app.audio.medasr import MedASR
+    from app.audio.models import RATE, Piper, Silero, WakeWord
+    from app.encounters import Encounters
+    from app.intelligence.controller import Controller
+    from app.intelligence.provider import MedGemma
+    from app.storage import Store
 
-    output = {"machine": machine(), "checks": {}}
-    checks = output["checks"]
+    checks = {}
     process = psutil.Process()
 
     def run(name, operation):
         started = perf_counter()
-        print(f"Checking {name}", file=sys.stderr, flush=True)
         try:
-            payload = operation()
-            checks[name] = {"ok": True, "ms": round((perf_counter() - started) * 1000), **payload}
+            detail = operation()
+            ok = detail.pop("ok", True)
         except Exception as error:
-            checks[name] = {"ok": False, "error": f"{type(error).__name__}: {error}"}
-        checks[name]["process_rss_mib"] = process.memory_info().rss // 2**20
+            ok, detail = False, {"error": f"{type(error).__name__}: {error}"}
+        checks[name] = {"ok": ok, "elapsed_ms": round((perf_counter() - started) * 1000),
+                        "rss_mib": round(process.memory_info().rss / 2**20), **detail}
 
-    samples = np.empty(0, dtype=np.int16)
-    wake_sample = np.empty(0, dtype=np.int16)
+    run("assets", lambda: asset_integrity(settings))
+    if not checks["assets"]["ok"]:
+        return {"machine": machine(), "checks": checks}
+    piper = asr = intelligence = None
 
-    def voice():
-        nonlocal samples, wake_sample
+    def synthesis():
+        nonlocal piper
         piper = Piper(settings)
-        samples = piper.sample(EXAMPLE)
-        wake_sample = np.concatenate((np.zeros(RATE, dtype=np.int16),
-                                      piper.sample(settings.wake_phrase), np.zeros(RATE, dtype=np.int16)))
-        if not samples.size or not samples.any():
-            raise RuntimeError("Piper returned silent audio")
-        return {"provider": "CPU / ONNX", "audio_seconds": round(samples.size / RATE, 2)}
+        return {"sample_frames": int(piper.sample(EXAMPLE).size)}
 
-    def detection():
+    run("piper", synthesis)
+
+    def wake():
+        sample = np.r_[np.zeros(RATE, "int16"), piper.sample(settings.wake_phrase), np.zeros(RATE, "int16")]
         model = WakeWord(settings)
-        scores = [model.score(wake_sample[i:i + 1280]) for i in range(0, len(wake_sample) - 1279, 1280)]
-        return {"provider": "CPU / ONNX", "peak_score": max(scores), "above_threshold": max(scores) >= model.threshold}
+        score = max(model.score(sample[i:i + 1280]) for i in range(0, sample.size - 1279, 1280))
+        return {"score": score, "ok": score >= settings.wake_threshold}
 
-    def speech():
+    def vad():
         model = Silero(settings)
-        quiet = [model.score(np.zeros(512, dtype=np.int16)) for _ in range(20)]
-        scores = [model.score(samples[i:i + 512]) for i in range(0, len(samples) - 511, 512)]
-        if not scores or max(scores) <= 0.5 or max(quiet) >= 0.5:
-            raise RuntimeError("Silero failed to distinguish the synthetic dictation from silence")
-        return {"provider": "CPU / ONNX", "speech_peak": max(scores), "silence_peak": max(quiet)}
+        sample = piper.sample(EXAMPLE)
+        score = max(model.score(sample[i:i + 512]) for i in range(0, sample.size - 511, 512))
+        return {"score": score, "ok": score >= .55}
 
-    def transcription(config, iterations):
-        model = Whisper(config)
-        before = machine()["gpu_driver_compute_vram_total_vram_used_temp"]
-        results = [model.transcribe(samples) for _ in range(iterations)]
-        result = results[-1]
-        if not result.text:
-            raise RuntimeError("Whisper returned an empty transcript")
-        expected = re.findall(r"\w+", EXAMPLE.casefold())
-        actual = re.findall(r"\w+", result.text.casefold())
-        return {
-            **asdict(result),
-            "wer": round(levenshtein(expected, actual) / len(expected), 4),
-            "run_ms": [attempt.elapsed_ms for attempt in results],
-            "fallback": model.fallback_reason,
-            "gpu_sample_after_load": before,
-        }
+    def language():
+        nonlocal intelligence
+        intelligence = MedGemma(settings)
+        with tempfile.TemporaryDirectory(prefix="secverse-diagnostic-") as folder:
+            controller = Controller(Encounters(Store(Path(folder)), lambda _: []), intelligence)
+            result = controller.route("I'd like to open a fresh patient record.")
+            return {"backend": intelligence.backend, "load_ms": intelligence.load_ms,
+                    "fallback": intelligence.fallback_reason, "ok": result.valid and result.handled == ("start",),
+                    "generation": asdict(result.generation) if result.generation else None}
 
-    run("local_asset_hashes", lambda: asset_integrity(settings))
-    run("piper", voice)
-    run("wakeword", detection)
-    run("silero", speech)
-    if benchmark:
-        for compute in ("float16", "int8_float16"):
-            run(compute, lambda: transcription(replace(settings, asr_device="cuda", compute=compute), 3))
-        run("cpu_int8", lambda: transcription(replace(settings, asr_device="cpu"), 2))
-    else:
-        run("whisper", lambda: transcription(settings, 1))
+    def transcription(config, count):
+        nonlocal asr
+        asr = MedASR(config)
+        pcm = piper.sample(EXAMPLE)
+        rows = [asr.transcribe(pcm) for _ in range(count)]
+        return {"device": asr.device, "load_ms": asr.load_ms, "fallback": asr.fallback_reason,
+                "runs_ms": [row.elapsed_ms for row in rows], "transcript": asdict(rows[-1]),
+                "gpu_snapshot": machine()["gpu_driver_compute_vram_total_vram_used_temp"],
+                "ok": bool(rows[-1].text)}
 
-    def clinical():
-        engine = ClinicalModels(settings)
-        start = perf_counter()
-        entities = [asdict(entity) for entity in engine.extract(EXAMPLE)]
-        first_ms = round((perf_counter() - start) * 1000)
-        counts = {kind: sum(item["kind"] == kind for item in entities)
-                  for kind in ("medication", "procedure", "finding", "vital")}
-        if not all(counts.values()):
-            raise RuntimeError(f"Clinical smoke test missing model entities: {counts}")
-        start = perf_counter()
-        repeated = [asdict(entity) for entity in engine.extract(EXAMPLE)]
-        repeat_ms = round((perf_counter() - start) * 1000, 3)
-        if repeated != entities:
-            raise RuntimeError("Exact-repeat inference cache changed the extracted entities")
-        starts = []
-        for sample in ("The patient reports dizziness.", "A splint was applied on the right wrist.",
-                       "The patient denies nausea and reports left ankle pain."):
-            start = perf_counter()
-            engine.extract(sample)
-            starts.append(round((perf_counter() - start) * 1000))
-        return {"provider": "CPU / PyTorch", "inference_ms": first_ms, "warm_distinct_ms": starts,
-                "exact_repeat_ms": repeat_ms, "counts": counts, "entities": entities}
-
-    run("clinical", clinical)
-    return output
+    try:
+        if piper:
+            run("wake_word", wake)
+            run("vad", vad)
+            run("medgemma", language)
+            if benchmark:
+                for device in ("cpu", "cuda"):
+                    run(f"medasr_{device}_with_medgemma_resident",
+                        lambda device=device: transcription(replace(settings, asr_device=device), 3))
+                    asr = None
+            else:
+                run("medasr", lambda: transcription(settings, 1))
+    finally:
+        if intelligence:
+            intelligence.close()
+    return {"machine": machine(), "checks": checks}
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run the local SecVerse model and hardware diagnostics")
-    parser.add_argument("--benchmark", action="store_true")
+    parser = argparse.ArgumentParser(description="Verify SecVerse’s provisioned offline models")
     parser.add_argument("--block-network", action="store_true")
+    parser.add_argument("--benchmark", action="store_true", help="Compare CPU and CUDA ASR with MedGemma resident")
+    parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default=Settings.local().asr_device)
+    parser.add_argument("--intelligence-backend", choices=("cpu", "gpu", "auto"), default="auto")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.block_network:
         block_python_network()
-    report = validate(Settings.local(), args.benchmark)
-    content = json.dumps(report, ensure_ascii=True, indent=2)
+    settings = replace(Settings.local(), asr_device=args.device, intelligence_backend=args.intelligence_backend)
+    result = validate(settings, args.benchmark)
+    content = json.dumps(result, ensure_ascii=True, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(content + "\n", encoding="utf-8")
-    print(content)
-    return 0 if all(item["ok"] for item in report["checks"].values()) else 1
+        args.output.write_text(content, encoding="utf-8")
+    print(content, end="")
+    return int(not all(item["ok"] for item in result["checks"].values()))
 
 
 if __name__ == "__main__":

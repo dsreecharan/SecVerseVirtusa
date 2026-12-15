@@ -57,7 +57,7 @@ PROCEDURE_RULES = {label: re.compile(rf"\b(?:{pattern})\b", re.I) for label, pat
 SITE_RULE = re.compile(rf"\b(?:(?P<side>{SIDE}) )?(?P<site>{SITE})\b", re.I)
 PAIN = re.compile(rf"\b(?:(?P<severity>{SEVERITY}) )?"
                   rf"(?:(?:(?P<side>{SIDE}) )?(?P<site>{SITE}|abdominal) pain|"
-                  rf"pain (?:in|at|of|around) (?:the )?(?:(?P<side_after>{SIDE}) )?(?P<site_after>{SITE}))\b",
+                  rf"pain (?:in|at|of|around) (?:(?:the|his|her|their) )?(?:(?P<side_after>{SIDE}) )?(?P<site_after>{SITE}))\b",
                   re.I)
 FINDINGS = re.compile(r"\b(?:dizziness|nausea|headache|confusion|bleeding|wheezing|swelling|"
                       r"shortness of breath|breathing (?:is |was )?(?:easier|difficult|worse)|"
@@ -312,6 +312,11 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
                 item_start = start + side.start()
                 label = text[item_start:item.end]
                 fields["laterality"] = side[1].lower()
+            site = SITE_RULE.search(label)
+            if site:
+                fields["site"] = site["site"].lower()
+                if site["side"]:
+                    fields["laterality"] = site["side"].lower()
         candidate = Candidate(item.kind, label, item_start, item_end, fields, "model span")
         if any(intersects(candidate, existing) for existing in candidates):
             continue
@@ -329,7 +334,7 @@ def observation_fields(clause: str) -> tuple[str | None, dict]:
         return "Allergies", {"category": "allergies"}
     if re.search(r"\b(?:suspected (?:reaction|complication)|possible (?:reaction|complication)|adverse reaction)\b", clause, re.I):
         return "Reported reaction", {"category": "reaction"}
-    if re.search(r"\b(?:incident|collision|fell from|fell on|tripped|slipped|fell while|fall at)\b", clause, re.I):
+    if re.search(r"\b(?:incident|collision|fell from|fell off|fell on|tripped|slipped|fell while|fall at)\b", clause, re.I):
         return "Incident", {"category": "incident"}
     age = re.search(rf"\b(?:patient (?:age (?:is )?|is )|age (?:is )?)(?P<age>{NUMBER})[ -]+years?\b", clause, re.I)
     identifier = re.search(r"\b(?:patient (?:identifier|id)|call sign) (?:is )?([a-z]+-\d+|[a-z]+ \d+)\b", clause, re.I)

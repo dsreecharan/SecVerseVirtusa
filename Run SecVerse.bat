@@ -14,7 +14,8 @@ if exist "dist\SecVerse\SecVerse.exe" if exist "dist\SecVerse\_internal\." set "
 rem Keep the existing command-line behavior when the source environment is installed.
 if not "%~1"=="" if exist ".venv\Scripts\python.exe" goto source
 if not defined SECVERSE_LAUNCH_EXE if not exist ".venv\Scripts\python.exe" goto missing_runtime
-if "%~1"=="" if not exist "%SECVERSE_MODELS%\asr\whisper-large-v3-turbo\model.bin" goto missing_models
+if "%~1"=="" if not exist "%SECVERSE_MODELS%\asr\medasr\model.safetensors" goto missing_models
+if "%~1"=="" if not exist "%SECVERSE_MODELS%\intelligence\medgemma-2-e4b\medgemma-2-e4b-it.litertlm" goto missing_models
 if not defined SECVERSE_LAUNCH_EXE goto source
 
 if "%~1"=="" (
@@ -41,7 +42,7 @@ goto failed
 
 :missing_models
 set "SECVERSE_LAUNCH_CODE=1"
-echo SecVerse could not find the local Whisper model.
+echo SecVerse could not find the local MedASR and MedGemma model files.
 echo Model directory: "%SECVERSE_MODELS%"
 echo Place the provisioned model folders there, or set SECVERSE_MODELS to their location.
 

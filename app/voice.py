@@ -6,9 +6,11 @@ from pathlib import Path
 from time import monotonic
 
 from app.audio.capture import Utterance
-from app.audio.models import Piper, Silero, WakeWord, Whisper
-from app.clinical.models import ClinicalModels
+from app.audio.medasr import MODEL_ID, MedASR
+from app.audio.models import Piper, Silero, WakeWord
 from app.encounters import Encounters, Reply
+from app.intelligence.controller import Controller
+from app.intelligence.provider import MedGemma
 from app.reporting import Export, generate, verify_export
 from app.settings import Settings
 from app.storage import Store, utc_now
@@ -17,40 +19,51 @@ from app.storage import Store, utc_now
 class VoiceService:
     def __init__(self, settings: Settings, progress=lambda _: None):
         self.settings = settings
+        self.progress = progress
         progress("Loading local audio models")
         self.piper = Piper(settings)
         self.wake = WakeWord(settings)
         self.vad = Silero(settings)
-        self.whisper = Whisper(settings)
-        self.whisper.transcribe(self.piper.sample("SecVerse is ready."))
-        progress("Loading four local clinical models")
-        self.models = ClinicalModels(settings)
-        self.models.extract("Clinical inference startup check.")
-        self.models.clear_cached_transcript()
+        progress("Loading local MedASR")
+        self.asr = MedASR(settings)
+        progress("Loading local MedGemma")
+        self.intelligence = MedGemma(settings)
         self.store = Store(settings.data)
-        self.encounters = Encounters(self.store, self.models.extract)
+        self.encounters = Encounters(self.store, lambda _: [])
+        self.controller = Controller(self.encounters, self.intelligence)
 
     def route(self, audio: Utterance, source: str = "microphone") -> tuple[Reply, dict]:
         if audio.truncated:
             raise ValueError("The utterance exceeded the capture limit before speech ended.")
         began = monotonic()
-        output = self.whisper.transcribe(audio.pcm)
+        self.progress("Transcribing · microphone buffering")
+        output = self.asr.transcribe(audio.pcm)
         transcribed = monotonic()
         prefix = r"[,\s]+".join(map(re.escape, self.settings.wake_phrase.split()))
         text = re.sub(r"^\s*" + prefix + r"\b[\s,.!?]+", "", output.text, flags=re.I).strip()
         evidence = {
             "source": source, "captured_at": audio.captured_at, "transcribed_at": utc_now(),
-            "asr": {"model": "deepdml/faster-whisper-large-v3-turbo-ct2", **asdict(output)},
+            "asr": {"model": MODEL_ID, **asdict(output)},
         }
-        verification = self.encounters.handle(text, evidence) if text else Reply("Please state the command or details.")
-        if verification.operation == "closed":
-            self.models.clear_cached_transcript()
+        outcome = self.controller.route(text, evidence, progress=self.progress) if text else None
+        verification = outcome.reply if outcome else Reply("I didn’t catch that. Please repeat.")
         finished = monotonic()
-        metrics = {**evidence["asr"], "capture_to_reply_ms": (
+        generation = outcome.generation if outcome else None
+        metrics = {**evidence["asr"], "intelligence_backend": self.intelligence.backend,
+                   "action_plan_valid": outcome.valid if outcome else False,
+                   "proposed_actions": outcome.proposed if outcome else (),
+                   "handled_actions": outcome.handled if outcome else (),
+                   "intelligence_ms": generation.elapsed_ms if generation else None,
+                   "first_token_ms": generation.first_token_ms if generation else None,
+                   "tokens_per_second": generation.tokens_per_second if generation else None,
+                   "capture_to_reply_ms": (
             round((finished - audio.speech_end_tick) * 1000) if audio.speech_end_tick is not None else None),
                    "route_ms": round((finished - began) * 1000),
                    "clinical_and_store_ms": round((finished - transcribed) * 1000)}
         return verification, metrics
+
+    def close(self) -> None:
+        self.intelligence.close()
 
     def export(self, encounter_id: str | None = None) -> Export:
         target = encounter_id or self.encounters.last_id

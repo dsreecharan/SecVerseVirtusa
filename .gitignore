@@ -2,6 +2,10 @@
 /models/
 /.cache/
 *.safetensors
+*.litertlm
+*.kenlm
+*.xnnpack_cache
+*_mldrift_*_cache.bin
 
 # Python environments and build output
 /.venv/

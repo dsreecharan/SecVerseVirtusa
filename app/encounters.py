@@ -222,6 +222,9 @@ class Encounters:
             current["correction_target"] = focus["id"]
             return self.correct(current, text, source)
         entries = extract_events(text, self.extract(text))
+        return self.record_entries(current, text, source, entries)
+
+    def record_entries(self, current: dict, text: str, source: dict | None, entries: list[dict]) -> Reply:
         if not entries:
             return Reply("No documentation was captured. Please repeat.")
         source_id = self.add_utterance(current, text, source)
@@ -329,9 +332,10 @@ class Encounters:
             return any(item["label"] == entry["label"] for item in extract_events(text, []))
         return bool(re.match(rf"^(?:it was|the time|at|(?:the )?(?:{SIDE}) (?:{SITE}))\b", text, re.I))
 
-    def correct(self, current: dict, text: str, source: dict | None) -> Reply:
+    def correct(self, current: dict, text: str, source: dict | None, *, target_id: str | None = None) -> Reply:
         candidates = usable(current["events"])
-        explicit = next((event for event in candidates if event["id"] == current.get("correction_target")), None)
+        selected_id = target_id or current.get("correction_target")
+        explicit = next((event for event in candidates if event["id"] == selected_id), None)
         corrected_text = re.split(r",?\s+not\b", text, maxsplit=1, flags=re.I)[0]
         named_identity = re.fullmatch(r"(?:correction[, ]+)?(?:the )?medication (?:was|is) ([\w -]{1,80})[.!]?",
                                       corrected_text, re.I)
@@ -378,6 +382,11 @@ class Encounters:
                 return Reply("Please repeat the corrected numeric dose and unit, or state the route.")
         elif laterality and kind in {"finding", "procedure"}:
             fields = {"laterality": laterality[1].lower(), "site": laterality[2].lower()}
+        elif explicit and kind in {"finding", "procedure"} and original["fields"].get("site"):
+            side = re.fullmatch(rf"\s*(?:actually[ ,]+|correction[ ,]+)?(?:it (?:was|is) )?(?:the )?"
+                                rf"({SIDE})(?: (?:one|side))?[.!]?\s*", corrected_text, re.I)
+            if side:
+                fields = {"laterality": side[1].lower(), "site": original["fields"]["site"]}
         if not fields and not clock["clinical_time"] and not clarification:
             return Reply("Please state the corrected site or time.")
         source_id = self.add_utterance(current, text, source)

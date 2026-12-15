@@ -33,7 +33,7 @@ def record(seconds: float, microphone: int | None) -> np.ndarray:
 
 def main():
     parser = argparse.ArgumentParser(description="Record consented human readings of the synthetic SecVerse script")
-    parser.add_argument("--manifest", type=Path, default=Path("demo/phase2-heldout.jsonl"))
+    parser.add_argument("--manifest", type=Path, default=Path("demo/unified-independent.jsonl"))
     parser.add_argument("--case", action="append", help="Case ID, repeat to select several cases")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--seconds", type=float, default=9)

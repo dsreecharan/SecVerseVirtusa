@@ -1,31 +1,25 @@
 import os
-from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
-
-site_packages = Path(r'.venv/Lib/site-packages')
-cuda = [(str(path), str(path.parent.relative_to(site_packages)))
-        for path in (site_packages / 'nvidia').glob('*/*/*.dll')]
-metadata = ['torch', 'transformers', 'spacy', 'spacy-transformers', 'thinc', 'tokenizers',
-            'huggingface-hub', 'safetensors', 'faster-whisper', 'piper-tts', 'openwakeword',
-            'onnxruntime', 'ctranslate2', 'pypdfium2', 'sounddevice', 'pydantic']
+metadata = ['torch', 'transformers', 'tokenizers', 'huggingface-hub', 'safetensors',
+            'litert-lm-api', 'piper-tts', 'openwakeword', 'onnxruntime', 'pypdfium2',
+            'sounddevice', 'pydantic', 'pywebrtc-audio', 'sentencepiece']
 data = [('config/models.json', 'config'), ('config/rxnorm-ingredients.txt', 'config')]
-for module in ('piper_tts', 'pypdfium2_raw', 'spacy', 'spacy_transformers'):
+for module in ('piper_tts', 'pypdfium2_raw', 'transformers', 'litert_lm'):
     data += collect_data_files(module)
 for package in metadata:
     data += copy_metadata(package)
-hidden = ['transformers.models.bert.modeling_bert', 'transformers.models.bert.tokenization_bert_fast',
-          'transformers.pipelines.token_classification', 'spacy.lang.en', 'spacy_alignments',
-          'spacy_alignments.tokenizations']
-hidden += collect_submodules('spacy_transformers', filter=lambda module: '.tests' not in module)
+hidden = collect_submodules('transformers.models.lasr')
+hidden += ['sentencepiece', 'torchaudio', 'pywebrtc_audio._webrtc_audio']
+native = collect_dynamic_libs('litert_lm') + collect_dynamic_libs('pywebrtc_audio')
 
 analysis = Analysis(
     ['app/main.py'],
     pathex=['.'],
-    binaries=cuda,
+    binaries=native,
     datas=data,
     hiddenimports=hidden,
-    excludes=['matplotlib', 'pandas', 'torchvision', 'tensorflow', 'IPython'],
+    excludes=['matplotlib', 'pandas', 'torchvision', 'tensorflow', 'IPython', 'spacy', 'cv2'],
 )
 archive = PYZ(analysis.pure)
 program = EXE(archive, analysis.scripts, [], exclude_binaries=True, name='SecVerse',

@@ -1,43 +1,31 @@
 [
   {
-    "source": "deepdml/faster-whisper-large-v3-turbo-ct2",
-    "revision": "4df90f75321148c3a29a9e2351b7ddf8f5b115a8",
-    "license": "MIT",
+    "source": "google/medasr",
+    "revision": "ae1e4845b4b07479735d93e1e591e566435b7104",
+    "license": "Health AI Developer Foundations Terms of Use",
+    "runtime": "transformers==5.24.1",
     "files": {
-      "asr/whisper-large-v3-turbo/model.bin": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+      "asr/medasr/model.safetensors": "03f61725f0c799624a4408e79ba3b0b3f43e9b54e994b1ba23949ae7b5a4a698",
+      "asr/medasr/config.json": "f964513aa89375d027292f1c47e1729bd05ec7852d4c6c1f68720b05b39ea33a",
+      "asr/medasr/preprocessor_config.json": "c1b0d9110224c2a196b06088803b958c0ee2df56234a85f01dcd38f27c8514f3",
+      "asr/medasr/processor_config.json": "6b11a5e6b9e6782cba8ed8fc66eebe0aa6e3427b13032282cc7d68107e5a1320",
+      "asr/medasr/tokenizer.json": "6d74a85891527e9427cc68f27dfa4b4a90b279ff565aeddf58e90ec88246d84a",
+      "asr/medasr/tokenizer_config.json": "939fbf4fd276db0fff0cb7f89e7e29e1b1835c099c587b51450feba023f061d8",
+      "asr/medasr/spiece.model": "ef70658038e59086177bb16bdaf165e1bd9667905959fa1d538925a6489836e4",
+      "asr/medasr/added_tokens.json": "fc7d7435d19f28c8358be8abd65490b565c9944fedaaac313b2552b24e86eafc"
+    },
+    "available_optional": {
+      "asr/medasr/test_audio.wav": "f762591b44f3672e4b5b464d89912d43e12510082a8471c5fb85ec03dcb9d794",
+      "asr/medasr/lm_6.kenlm": "e559df5485675c47f3191f81dd6314160dc4e743f2f6a09dd455d5ac97e928f2"
     }
   },
   {
-    "source": "genzeonplatform/healthcare-brain-medication-ner",
-    "revision": "f7acc9e280a6b4227261efd148a758669b79c599",
-    "license": "Apache-2.0",
+    "source": "litert-community/medgemma-2-e4b-it-litert-lm",
+    "revision": "077ef7b1dcf9f25bc846966d45fbe7f9264a3ddc",
+    "license": "Health AI Developer Foundations Terms of Use",
+    "runtime": "litert-lm-api==0.20.1",
     "files": {
-      "clinical/medication-ner/model.safetensors": "b780e3504607812add95e6fafa15d5deab308f64447f9df4a206918756b7a2af"
-    }
-  },
-  {
-    "source": "genzeonplatform/healthcare-brain-procedure-surgery-ner",
-    "revision": "0894325ca11fd3a024b9cfd674c0cd62873eebd1",
-    "license": "Apache-2.0",
-    "files": {
-      "clinical/procedure-ner/model.safetensors": "fd07016ba8b79a9a017263e738be167b1f322bc5e11661323291ae4e172cd72e"
-    }
-  },
-  {
-    "source": "genzeonplatform/healthcare-brain-clinical-findings-ner",
-    "revision": "cc1df017a22680c625d47ae138f4e0b494bdb523",
-    "license": "Apache-2.0",
-    "files": {
-      "clinical/findings-ner/ner/model": "9188e4ca727b6bfd371f3832bcacb771647694007299a8be2508aad684925127",
-      "clinical/findings-ner/transformer/model": "805682543a17e71f56c3a722a82dbfd98bd685f3392754e867faa83d7ee2b178"
-    }
-  },
-  {
-    "source": "genzeonplatform/healthcare-brain-vitals-ner",
-    "revision": "1cd59503b235a4212c1e41ff0e2436ba0588028e",
-    "license": "Apache-2.0",
-    "files": {
-      "clinical/vitals-ner/model.safetensors": "3d1d90e59f9dc96eefa5ae333bee27cb931a9fe746533a2923dcfe6e50573b67"
+      "intelligence/medgemma-2-e4b/medgemma-2-e4b-it.litertlm": "559f7104cf562b26d201019879ab3f122b5566817915bdb3b86099c3e6f4d793"
     }
   },
   {
@@ -45,8 +33,10 @@
     "revision": "7e394cbe8861b97c4b4bccbae60f2ce57dcd916f",
     "license": "See the bundled Lessac MODEL_CARD for its dataset terms.",
     "files": {
-      "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f"
-    }
+      "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f",
+      "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json": "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0"
+    },
+    "runtime": "piper-tts==1.9.1"
   },
   {
     "source": "snakers4/silero-vad",
@@ -54,7 +44,8 @@
     "license": "MIT",
     "files": {
       "vad/silero_vad.onnx": "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28"
-    }
+    },
+    "runtime": "onnxruntime==1.32.0"
   },
   {
     "source": "dscripka/openWakeWord",
@@ -64,6 +55,7 @@
       "wakeword/embedding_model.onnx": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
       "wakeword/hey_jarvis_v0.1.onnx": "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb",
       "wakeword/melspectrogram.onnx": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"
-    }
+    },
+    "runtime": "onnxruntime==1.32.0"
   }
 ]

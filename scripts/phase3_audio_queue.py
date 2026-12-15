@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from app.audio.capture import CHUNK, Capture, Segmenter
-from app.audio.models import RATE
+from app.audio.models import RATE, Playback
 from app.diagnostics import block_python_network
 from app.settings import Settings
 from app.voice import VoiceService
@@ -60,7 +60,7 @@ def run() -> dict:
         echo_frames = 0
         frames_during_inference = 0
 
-        def playback(text):
+        def playback(text, cancel):
             # Produce real reply audio and inject a separate simulated loudspeaker echo.
             # The device callback must suppress those frames before they reach Silero.
             piper.reply_wave_bytes(text)
@@ -69,8 +69,9 @@ def run() -> dict:
             for offset in range(0, len(echo), CHUNK):
                 capture.push(echo[offset:offset + CHUNK])
                 echo_frames += 1
+            return Playback(monotonic(), not cancel.is_set())
 
-        piper.speak = playback
+        piper.play_interruptible = playback
         worker.arm()
 
         def replay(phrases: tuple[str, ...]) -> None:

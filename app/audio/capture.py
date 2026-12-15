@@ -117,6 +117,7 @@ class Segmenter:
     def __init__(self, vad: Silero, silence_seconds: float):
         self.vad = vad
         self.silence_frames = max(1, round(silence_seconds * RATE / vad.frame_size))
+        self.short_silence_frames = min(self.silence_frames, max(1, round(.58 * RATE / vad.frame_size)))
         self.reset()
 
     def reset(self) -> None:
@@ -158,10 +159,12 @@ class Segmenter:
                 else:
                     self.silent += 1
                 limit = len(self.parts) >= RATE * 20 // size
-                if self.silent >= self.silence_frames or limit:
+                required_silence = (self.short_silence_frames if self.voiced * size < RATE * .7
+                                    else self.silence_frames)
+                if self.silent >= required_silence or limit:
                     if self.voiced >= 3:
                         result = Utterance(np.concatenate(self.parts), self.captured_at, self.speech_end_tick,
-                                           truncated=limit and self.silent < self.silence_frames)
+                                           truncated=limit and self.silent < required_silence)
                     self.reset()
         self.remainder = samples[complete:]
         return result

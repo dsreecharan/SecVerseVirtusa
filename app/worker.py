@@ -12,6 +12,7 @@ import sounddevice as sd
 from PySide6.QtCore import QThread, Signal
 
 from app.audio.capture import Capture, Segmenter, Utterance
+from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import machine
 from app.settings import Settings
 from app.simulator import measurements
@@ -31,6 +32,7 @@ class Worker(QThread):
     print_report = Signal(str)
     diagnostics = Signal(dict)
     history = Signal(dict, list, object)
+    playback_timing = Signal(float)
 
     def __init__(self, settings: Settings, listen: bool, demonstration: bool = False):
         super().__init__()
@@ -51,6 +53,12 @@ class Worker(QThread):
         self.pending_review = None
         self.coalesced_voice = False
         self.repeat_after_loss = False
+        self.playback_cancel = Event()
+        self.microphone_processing = None
+        self.pending_speech_end = None
+
+    def interrupt_playback(self) -> None:
+        self.playback_cancel.set()
 
     def submit(self, operation: str, value=None) -> None:
         self.commands.put((operation, value))
@@ -59,9 +67,11 @@ class Worker(QThread):
         try:
             self.service = VoiceService(self.settings, self.state.emit)
             self.segmenter = Segmenter(self.service.vad, self.settings.silence_seconds)
-            self.ready.emit({"whisper": f"{self.service.whisper.device} / {self.service.whisper.compute}",
-                             "fallback": self.service.whisper.fallback_reason,
-                             "clinical": "4 local models / CPU", "audio": "Piper, openWakeWord and Silero / CPU"})
+            if self.settings.noise_suppression:
+                self.microphone_processing = MicrophoneProcessing()
+            self.ready.emit({"asr": self.service.asr.device, "intelligence": self.service.intelligence.backend,
+                             "fallback": self.service.asr.fallback_reason or self.service.intelligence.fallback_reason,
+                             "audio": "Piper, openWakeWord and Silero / CPU"})
             self.publish()
             self.diagnostics.emit(machine())
             self.state.emit("Wake-word listening" if self.listen else "Microphone off")
@@ -75,6 +85,8 @@ class Worker(QThread):
             self.state.emit("Runtime unavailable")
         finally:
             self.close_capture()
+            if hasattr(self, "service"):
+                self.service.close()
 
     def close_capture(self) -> None:
         if self.capture is not None:
@@ -113,7 +125,8 @@ class Worker(QThread):
             elif operation == "diagnostics":
                 report = machine()
                 report["database_integrity"] = self.service.store.integrity()
-                report["whisper_provider"] = f"{self.service.whisper.device} / {self.service.whisper.compute}"
+                report["medasr_device"] = self.service.asr.device
+                report["medgemma_backend"] = self.service.intelligence.backend
                 if self.capture:
                     report["active_microphone"] = self.capture.description
                 self.diagnostics.emit(report)
@@ -123,7 +136,8 @@ class Worker(QThread):
             elif operation == "export":
                 self.report.emit(self.service.export(value))
             elif operation == "simulator" and self.service.encounters.active_id:
-                self.service.encounters.handle("connect simulator" if value else "disconnect simulator")
+                workflow = self.service.encounters
+                workflow.change_state(workflow.active(), "connect" if value else "disconnect")
             elif operation == "print_result":
                 self.print_in_progress = False
                 if self.capture:
@@ -211,9 +225,14 @@ class Worker(QThread):
             if now > self.listening_until and not self.segmenter.started:
                 self.standby()
             else:
+                already_started = self.segmenter.started
+                if self.microphone_processing:
+                    frame = self.microphone_processing.process(frame)
                 utterance = self.segmenter.feed(frame)
                 if utterance is not None:
                     self.process(utterance)
+                elif self.segmenter.started and not already_started:
+                    self.state.emit("Speech detected")
                 return
         if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
             self.arm()
@@ -231,6 +250,8 @@ class Worker(QThread):
 
     def input_loss(self, reason: str) -> None:
         self.segmenter.reset()
+        if self.microphone_processing:
+            self.microphone_processing.reset()
         self.service.wake.reset()
         try:
             self.service.encounters.log_audio_failure(reason)
@@ -264,6 +285,8 @@ class Worker(QThread):
             else:
                 reply_text = reply.text
             self.speak(reply_text, play=source == "microphone", review_target=reply.review_target)
+            if source == "microphone":
+                self.pending_speech_end = utterance.speech_end_tick
         except Exception as error:
             self.problem.emit(f"{type(error).__name__}: {error}")
             self.speak("SecVerse could not finish that action. Check the encounter before trying again.",
@@ -297,15 +320,21 @@ class Worker(QThread):
             text = "Additional input was processed. " + text
         self.pending_voice = ""
         self.pending_review = None
+        speech_end, self.pending_speech_end = self.pending_speech_end, None
         self.coalesced_voice = False
         self.repeat_after_loss = False
+        self.playback_cancel.clear()
+        if review_target:
+            self.service.encounters.mark_readback_delivered(None)
         self.state.emit("Speaking · microphone paused")
         try:
-            self.service.piper.speak(text)
+            played = self.service.piper.play_interruptible(text, self.playback_cancel)
+            if played.output_tick is not None and speech_end is not None:
+                self.playback_timing.emit((played.output_tick - speech_end) * 1000)
             self.stop.wait(0.25)
-            if review_target:
+            if review_target and played.completed:
                 self.service.encounters.mark_readback_delivered(review_target)
-        except RuntimeError as error:
+        except (sd.PortAudioError, RuntimeError) as error:
             self.problem.emit(f"Speaker playback: {error}")
         finally:
             if self.capture:

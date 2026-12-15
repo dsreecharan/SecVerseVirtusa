@@ -1,102 +1,23 @@
 from __future__ import annotations
 
 import io
-import os
-import site
-import sys
-import time
 import wave
 from dataclasses import dataclass
-from pathlib import Path
+from threading import Event
+from time import monotonic
 
 import numpy as np
 
-from app.settings import Settings, offline_environment
+from app.settings import Settings
 
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
-CLINICAL_HOTWORDS = (
-    "Aspirin, Epinephrine, Morphine, Fentanyl, Midazolam, Ondansetron, Salbutamol, Albuterol, Diphenhydramine, "
-    "Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, Dextrose, Oxygen, Pain score, "
-    "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous."
-)
-_dll_directories = []
-
-
-def configure_cuda_dlls() -> None:
-    if sys.platform != "win32" or _dll_directories:
-        return
-    locations = [Path(sys.prefix) / "Lib" / "site-packages", *(Path(p) for p in site.getsitepackages())]
-    if getattr(sys, "frozen", False):
-        locations.insert(0, Path(sys._MEIPASS))
-    directories = {
-        dll.parent for location in locations
-        for dll in (location / "nvidia").glob("*/*/*.dll")
-    }
-    for directory in sorted(directories):
-        _dll_directories.append(os.add_dll_directory(str(directory)))
-    if directories:
-        # CTranslate2 loads several CUDA DLLs by name at inference time.
-        os.environ["PATH"] = os.pathsep.join([*(str(p) for p in sorted(directories)), os.environ.get("PATH", "")])
 
 
 @dataclass(frozen=True)
-class Transcript:
-    text: str
-    segments: tuple[dict, ...]
-    elapsed_ms: int
-    device: str
-    decoding_context: str = "clinical vocabulary v1"
-
-
-class Whisper:
-    def __init__(self, settings: Settings):
-        self.settings = settings
-        offline_environment()
-        configure_cuda_dlls()
-        weight = settings.asset("asr/whisper-large-v3-turbo/model.bin")
-        settings.asset("asr/whisper-large-v3-turbo/tokenizer.json")
-        self.path = weight.parent
-        self.fallback_reason = None
-        if settings.asr_device == "cpu":
-            self._load("cpu", "int8")
-            return
-        try:
-            self._load("cuda", settings.compute)
-        except (RuntimeError, ValueError, OSError) as error:
-            if settings.asr_device == "cuda":
-                raise
-            self.fallback_reason = str(error)
-            self._load("cpu", "int8")
-
-    def _load(self, device: str, compute: str) -> None:
-        from faster_whisper import WhisperModel
-
-        self.model = WhisperModel(str(self.path), device=device, compute_type=compute,
-                                  cpu_threads=4, num_workers=1, local_files_only=True)
-        self.device, self.compute = device, compute
-
-    def transcribe(self, pcm: np.ndarray) -> Transcript:
-        started = time.perf_counter()
-        samples = pcm.astype(np.float32) / 32768.0 if pcm.dtype == np.int16 else pcm.astype(np.float32)
-        try:
-            segments = self._decode(samples)
-        except (RuntimeError, ValueError, OSError) as error:
-            if self.device != "cuda" or self.settings.asr_device != "auto":
-                raise
-            self.fallback_reason = str(error)
-            del self.model
-            self._load("cpu", "int8")
-            segments = self._decode(samples)
-        return Transcript(" ".join(segment["text"] for segment in segments), segments,
-                          round((time.perf_counter() - started) * 1000), f"{self.device} / {self.compute}")
-
-    def _decode(self, samples: np.ndarray) -> tuple[dict, ...]:
-        segments, _ = self.model.transcribe(samples, language="en", beam_size=3, vad_filter=False,
-                                            condition_on_previous_text=False, hotwords=CLINICAL_HOTWORDS)
-        return tuple({"start_seconds": float(segment.start), "end_seconds": float(segment.end), "text": segment.text.strip(),
-                      "asr_average_log_probability": float(segment.avg_logprob)}
-                     for segment in segments if segment.text.strip())
+class Playback:
+    output_tick: float | None
+    completed: bool
 
 
 class Piper:
@@ -115,6 +36,38 @@ class Piper:
         import winsound
 
         winsound.PlaySound(self.reply_wave_bytes(text), winsound.SND_MEMORY)
+
+    def play_interruptible(self, text: str, cancel: Event) -> Playback:
+        import sounddevice as sd
+
+        with wave.open(io.BytesIO(self.reply_wave_bytes(text)), "rb") as wav:
+            rate, pcm = wav.getframerate(), wav.readframes(wav.getnframes())
+        first_tick = None
+        position = 0
+        finished = Event()
+
+        def render(output, frames, timing, status):
+            nonlocal position, first_tick
+            count = frames * 2
+            piece = b"" if cancel.is_set() else pcm[position:position + count]
+            output[:] = piece.ljust(count, b"\0")
+            position += len(piece)
+            if piece and first_tick is None:
+                first_tick = monotonic() + max(0.0, timing.outputBufferDacTime - timing.currentTime)
+            if cancel.is_set():
+                raise sd.CallbackAbort
+            if position == len(pcm):
+                raise sd.CallbackStop
+
+        with sd.RawOutputStream(samplerate=rate, channels=1, dtype="int16", blocksize=round(rate * .02),
+                                callback=render, finished_callback=finished.set) as stream:
+            while not finished.wait(.05):
+                if cancel.is_set():
+                    stream.abort()
+                    break
+                if not stream.active:
+                    break
+        return Playback(first_tick, position == len(pcm) and not cancel.is_set())
 
     def reply_wave_bytes(self, text: str) -> bytes:
         from app.audio.readback import speech_form

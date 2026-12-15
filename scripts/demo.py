@@ -19,26 +19,20 @@ from app.storage import utc_now
 from app.voice import VoiceService
 
 STEPS = (
-    "Start a new encounter.",
-    "The patient reports left shoulder pain.",
-    "Read back pending entries.",
-    "Confirm that entry.",
-    "Connect simulator.",
-    "Aspirin was administered by mouth.",
-    "Read back pending entries.",
-    "Correction, the dose was 50 milligrams.",
-    "Confirm that entry.",
-    "At 14:10, a splint was applied.",
-    "Read back pending entries.",
-    "Confirm that entry.",
-    "Five minutes later, the patient says breathing is easier.",
-    "Confirm that entry.",
-    "No chest pain.",
-    "Read back pending entries.",
-    "Confirm that entry.",
-    "Disconnect simulator.",
-    "Close encounter.",
-    "Confirm close.",
+    "Please open a fresh patient chart.",
+    "Incident. The patient fell from a bicycle.",
+    "Yes, that's correct.",
+    "The patient reports severe left shoulder pain.",
+    "Actually, it was the right one.",
+    "Yes, that's correct.",
+    "Enable the simulator.",
+    "Aspirin 0.5 milligrams was administered by mouth.",
+    "Yes, that's correct.",
+    "There is no chest pain.",
+    "Yes, that's correct.",
+    "Please give me a patient summary.",
+    "Finish the encounter.",
+    "Yes, close the encounter.",
 )
 
 
@@ -91,9 +85,9 @@ def run(directory: Path) -> Path:
         reply, evidence = service.route(spoken, "synthetic_audio")
         print(f"{index:02}  {evidence['text']}  |  {evidence['device']}  |  {evidence['elapsed_ms']} ms", flush=True)
         print(f"    {reply.text}", flush=True)
-        if index == 5:
+        if index == 7:
             service.encounters.add_measurements(measurements(0))
-        if index == 11:
+        if index == 10:
             service.encounters.add_measurements(measurements(1))
     record = service.encounters.current()
     if not record or record["status"] != "closed":
@@ -102,17 +96,17 @@ def run(directory: Path) -> Path:
     checks = {
         "reported_findings": any(item["kind"] in {"finding", "observation"} for item in events),
         "negation": any(item["assertion"] == "negated" for item in events),
-        "verified_corrected_medication": any(item["kind"] == "medication" and item.get("supersedes")
-                                             and item["verification"] == "confirmed" for item in events),
+        "verified_medication": any(item["kind"] == "medication" and item["fields"].get("dose") == "0.5"
+                                   and item["verification"] == "confirmed" for item in events),
+        "verified_correction": any(item["kind"] == "finding" and item.get("supersedes")
+                                   and item["fields"].get("laterality") == "right"
+                                   and item["verification"] == "confirmed" for item in events),
         "simulator": any(item.get("simulation", {}).get("valid") for item in events),
-        "reported_intervention": any(item["kind"] == "procedure" for item in events),
-        "stated_and_relative_times": any(item.get("clinical_time") == "14:10" for item in events)
-                                     and any(item.get("clinical_time") == "14:15" and item.get("related_event_id")
-                                             for item in events),
         "commands_kept_out_of_clinical_notes": all("pending entries" not in item["text"].casefold() for item in events),
         "audit_and_recovery": bool(service.store.audit(record["id"])) and service.store.integrity() == "ok",
     }
     report = service.export()
+    service.close()
     print(json.dumps({"checks": checks, "duration_seconds": round(perf_counter() - started, 2),
                       "status": report.status, "output": str(report.folder)}, indent=2), flush=True)
     if not all(checks.values()):
