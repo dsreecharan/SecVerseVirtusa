@@ -1,0 +1,24 @@
+# Unified SecVerse demo
+
+Launch the desktop with `Run SecVerse.bat`. Wait for the model status to show MedASR and MedGemma. The default wake model listens for **“Hey Jarvis.”** Use **Listen now** in **Voice intelligence** to open a session manually. The microphone is gated during the assistant’s reply. Wait for the listening indicator before confirming a readback, or use **Stop reply** to interrupt playback.
+
+| Step | Example synthetic dialogue | What to check |
+| --- | --- | --- |
+| Start | “Please open a fresh patient chart.” | A new encounter opens. |
+| Document | “The patient reports severe pain in the left shoulder.” | The timeline shows a pending finding. |
+| Correct | “Correction, the pain was in the right shoulder.” | The revised entry remains pending alongside its original evidence. |
+| Verify | “Yes, that’s correct.” | The delivered replacement is confirmed. |
+| Retrieve | “What findings have we confirmed?” | The answer comes from the current encounter. |
+| Handover | “We’re nearly at the hospital. Get the handover ready.” | Reports & export shows the generated handover. |
+| Close | “Finish the encounter.” After the closure prompt say “Yes, close the encounter.” | The encounter closes only after the separate approval. |
+
+If transcription is unclear, wait for listening and repeat the specific detail. Use **Encounter timeline** to inspect the original ASR transcript and scoped event evidence. Use **Simulated monitor** for synthetic readings. Corrections and separate observations work best as separate turns.
+
+Run the software replay from the repository root. It sends speech through the local models and uses the same explicit control as the desktop simulator button to add synthetic measurements. Use a fresh output directory for a new run.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.demo --block-network --output data\unified-demo
+.\.venv\Scripts\python.exe -m scripts.unified_eval --mode tts --output data\unified\clean.json
+```
+
+The old diagnostic and demo commands are reproducible from the previous release checkout at `4c93a0b` with its original dependencies and model assets. [Windows V1.0 baseline](phase3-qualification.md)

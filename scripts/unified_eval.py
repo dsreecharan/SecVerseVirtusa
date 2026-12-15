@@ -18,6 +18,7 @@ import numpy as np
 import psutil
 
 from app.audio.models import RATE
+from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import block_python_network, levenshtein
 from app.encounters import Encounters
 from app.intelligence.controller import Controller
@@ -141,6 +142,7 @@ def evaluate(args, cases, directory):
         started = perf_counter()
         service = VoiceService(settings)
         startup_ms = round((perf_counter() - started) * 1000)
+        processing = MicrophoneProcessing() if args.noise_suppression else None
         rng = np.random.default_rng(245)
         results = []
         try:
@@ -149,6 +151,8 @@ def evaluate(args, cases, directory):
                 service.store = Store(folder)
                 service.encounters = Encounters(service.store, lambda _: [])
                 service.controller = Controller(service.encounters, service.intelligence)
+                if processing:
+                    processing.reset()
                 rows = []
                 for i, target in enumerate(case["turns"], 1):
                     text = target["text"]
@@ -169,7 +173,7 @@ def evaluate(args, cases, directory):
                             rms = np.sqrt(np.mean(pcm.astype(float) ** 2))
                             noise = rng.normal(0, rms / 10 ** (args.snr_db / 20), pcm.size)
                             pcm = np.clip(pcm.astype(float) + noise, -32768, 32767).astype(np.int16)
-                        utterance = segment(service, pcm, realtime=args.paced)
+                        utterance = segment(service, pcm, realtime=args.paced, processing=processing)
                         began = perf_counter()
                         reply, evidence = service.route(utterance, "synthetic_audio" if args.mode == "tts" else "recorded_human")
                         metrics = {"asr_ms": evidence["elapsed_ms"], "text": evidence["text"], "raw_text": evidence["raw_text"],
@@ -218,7 +222,8 @@ def evaluate(args, cases, directory):
                 print(f"{case['id']}: {sum(t['passed'] for t in rows)}/{len(rows)}", flush=True)
         finally:
             service.close()
-    return {"mode": args.mode, "snr_db": args.snr_db, "paced": args.paced, "startup_ms": startup_ms,
+    return {"mode": args.mode, "snr_db": args.snr_db, "paced": args.paced,
+            "noise_suppression": args.noise_suppression, "startup_ms": startup_ms,
             "asr_device": service.asr.device, "intelligence_backend": service.intelligence.backend,
             "resource_usage": resources.summary(), "summary": score(results), "cases": results}
 
@@ -231,13 +236,14 @@ def main():
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
     parser.add_argument("--intelligence-backend", choices=("cpu", "gpu", "auto"), default="auto")
     parser.add_argument("--snr-db", type=float)
+    parser.add_argument("--noise-suppression", action="store_true", help="Use the Windows microphone preprocessing path")
     parser.add_argument("--paced", action="store_true")
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.mode == "human" and args.audio_dir == parser.get_default("audio_dir"):
         parser.error("Specify a separate directory containing consented recordings.")
-    if args.mode == "text" and (args.paced or args.snr_db is not None):
+    if args.mode == "text" and (args.paced or args.noise_suppression or args.snr_db is not None):
         parser.error("Audio conditions require an audio track.")
     manifest = args.manifest.read_bytes()
     cases = [json.loads(line) for line in manifest.splitlines() if line]

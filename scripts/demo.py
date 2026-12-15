@@ -12,6 +12,7 @@ import numpy as np
 
 from app.audio.capture import Frame, Segmenter, Utterance
 from app.audio.models import RATE
+from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import block_python_network
 from app.settings import Settings
 from app.simulator import measurements
@@ -23,16 +24,15 @@ STEPS = (
     "Incident. The patient fell from a bicycle.",
     "Yes, that's correct.",
     "The patient reports severe left shoulder pain.",
-    "Actually, it was the right one.",
+    "Correction, the pain was in the right shoulder.",
     "Yes, that's correct.",
-    "Enable the simulator.",
     "Aspirin 0.5 milligrams was administered by mouth.",
     "Yes, that's correct.",
     "There is no chest pain.",
     "Yes, that's correct.",
     "Please give me a patient summary.",
     "Finish the encounter.",
-    "Yes, close the encounter.",
+    "Confirm close.",
 )
 
 
@@ -50,7 +50,8 @@ def local_sample(service: VoiceService, folder: Path, index: int, text: str) -> 
         return np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
 
 
-def segment(service: VoiceService, sample: np.ndarray, *, realtime: bool = False) -> Utterance:
+def segment(service: VoiceService, sample: np.ndarray, *, realtime: bool = False,
+            processing: MicrophoneProcessing | None = None) -> Utterance:
     detector = Segmenter(service.vad, service.settings.silence_seconds)
     samples = np.concatenate((np.zeros(3200, dtype=np.int16), sample, np.zeros(24000, dtype=np.int16)))
     began = monotonic()
@@ -59,8 +60,8 @@ def segment(service: VoiceService, sample: np.ndarray, *, realtime: bool = False
             delay = began + min(start + 1280, samples.size) / RATE - monotonic()
             if delay > 0:
                 sleep(delay)
-        utterance = detector.feed(Frame(samples[start:start + 1280], utc_now(),
-                                        received_tick=monotonic() if realtime else None))
+        frame = Frame(samples[start:start + 1280], utc_now(), received_tick=monotonic() if realtime else None)
+        utterance = detector.feed(processing.process(frame) if processing else frame)
         if utterance:
             return utterance
     raise RuntimeError("Silero did not segment the synthetic utterance")
@@ -85,9 +86,10 @@ def run(directory: Path) -> Path:
         reply, evidence = service.route(spoken, "synthetic_audio")
         print(f"{index:02}  {evidence['text']}  |  {evidence['device']}  |  {evidence['elapsed_ms']} ms", flush=True)
         print(f"    {reply.text}", flush=True)
-        if index == 7:
+        if index == 6 and (active := service.encounters.active()):
+            print("    Demo control: " + service.encounters.change_state(active, "connect").text, flush=True)
             service.encounters.add_measurements(measurements(0))
-        if index == 10:
+        if index == 9:
             service.encounters.add_measurements(measurements(1))
     record = service.encounters.current()
     if not record or record["status"] != "closed":
