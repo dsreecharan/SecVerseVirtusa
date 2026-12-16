@@ -1,6 +1,6 @@
 # Unified SecVerse demo
 
-Launch the desktop with `Run SecVerse.bat`. Wait for the model status to show MedASR and MedGemma. The default wake model listens for **“Hey Jarvis.”** Use **Listen now** in **Voice intelligence** to open a session manually. The microphone is gated during the assistant’s reply. Wait for the listening indicator before confirming a readback, or use **Stop reply** to interrupt playback.
+Launch the desktop with `Run SecVerse.bat`. Wait for **Offline ready**. The default wake model listens for **“Hey Jarvis.”** Use **Listen now** on **Overview** or **Voice assistant** to open a session manually. The microphone is gated during the assistant’s reply. Wait for the listening indicator before confirming a readback, or use **Stop reply** to interrupt playback.
 
 | Step | Example synthetic dialogue | What to check |
 | --- | --- | --- |
@@ -9,10 +9,10 @@ Launch the desktop with `Run SecVerse.bat`. Wait for the model status to show Me
 | Correct | “Correction, the pain was in the right shoulder.” | The revised entry remains pending alongside its original evidence. |
 | Verify | “Yes, that’s correct.” | The delivered replacement is confirmed. |
 | Retrieve | “What findings have we confirmed?” | The answer comes from the current encounter. |
-| Handover | “We’re nearly at the hospital. Get the handover ready.” | Reports & export shows the generated handover. |
+| Handover | “Prepare the handover.” | **Handover** previews the generated report and its supplement when available. |
 | Close | “Finish the encounter.” After the closure prompt say “Yes, close the encounter.” | The encounter closes only after the separate approval. |
 
-If transcription is unclear, wait for listening and repeat the specific detail. Use **Encounter timeline** to inspect the original ASR transcript and scoped event evidence. Use **Simulated monitor** for synthetic readings. Corrections and separate observations work best as separate turns.
+If transcription is unclear, wait for listening and repeat the specific detail. Use **Clinical timeline** to inspect the original ASR transcript and correction history. Open **Vitals** to connect the simulated monitor or view documented readings. Corrections and separate observations work best as separate turns.
 
 SecVerse sets the encounter start from the spoken opening request. When you document a current observation or action, **Clinical time** defaults to the moment SecVerse first detected your speech. The app labels this as narration time and uses the computer’s local time. The handover uses UTC. A stated event time takes precedence, and unresolved historical times stay unresolved.
 

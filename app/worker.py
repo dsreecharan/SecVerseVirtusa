@@ -24,11 +24,14 @@ class Worker(QThread):
     ready = Signal(dict)
     problem = Signal(str)
     level = Signal(int)
+    output_level = Signal(int)
+    wake_detected = Signal()
     snapshot = Signal(object)
     records = Signal(list)
     transcript = Signal(dict)
     response = Signal(str)
     report = Signal(object)
+    export_failed = Signal(str)
     print_report = Signal(str)
     diagnostics = Signal(dict)
     history = Signal(dict, list, object)
@@ -111,6 +114,8 @@ class Worker(QThread):
                 self.settings = replace(self.settings, microphone=value)
                 self.close_capture()
                 self.mic_retry_at = 0
+            elif operation == "speaker":
+                self.settings = replace(self.settings, speaker=value)
             elif operation == "toggle_mic":
                 self.listen = bool(value)
                 if not self.listen:
@@ -150,6 +155,8 @@ class Worker(QThread):
             self.publish()
         except Exception as error:
             self.problem.emit(f"{type(error).__name__}: {error}")
+            if operation == "export":
+                self.export_failed.emit(str(error))
 
     def simulate(self) -> None:
         if not self.current or not self.current["simulator_connected"] or self.current["status"] != "active":
@@ -179,8 +186,11 @@ class Worker(QThread):
         verifying = active and (self.current.get("focus") or self.current.get("close_requested"))
         window = self.settings.encounter_listen_seconds if active else self.settings.follow_up_seconds
         self.listening_until = monotonic() + window
-        self.state.emit("Verification listening" if verifying else
-                        "Encounter listening" if active else "Follow-up listening")
+        if self.pending_voice:
+            self.state.emit("Reply queued · microphone buffering")
+        else:
+            self.state.emit("Verification listening" if verifying else
+                            "Encounter listening" if active else "Follow-up listening")
 
     def standby(self) -> None:
         self.listening_until = 0
@@ -236,6 +246,7 @@ class Worker(QThread):
                 return
         if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
             self.arm()
+            self.wake_detected.emit()
             self.segmenter.feed(frame)
 
     def microphone_error(self, message: str) -> None:
@@ -328,15 +339,17 @@ class Worker(QThread):
             self.service.encounters.mark_readback_delivered(None)
         self.state.emit("Speaking · microphone paused")
         try:
-            played = self.service.piper.play_interruptible(text, self.playback_cancel)
+            played = self.service.piper.play_interruptible(text, self.playback_cancel, device=self.settings.speaker,
+                                                          on_level=self.output_level.emit)
             if played.output_tick is not None and speech_end is not None:
                 self.playback_timing.emit((played.output_tick - speech_end) * 1000)
             self.stop.wait(0.25)
             if review_target and played.completed:
                 self.service.encounters.mark_readback_delivered(review_target)
-        except (sd.PortAudioError, RuntimeError) as error:
+        except (sd.PortAudioError, RuntimeError, ValueError) as error:
             self.problem.emit(f"Speaker playback: {error}")
         finally:
+            self.output_level.emit(0)
             if self.capture:
                 self.capture.resume_buffering()
         if self.listen:

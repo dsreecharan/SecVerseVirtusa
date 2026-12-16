@@ -60,7 +60,7 @@ def run() -> dict:
         echo_frames = 0
         frames_during_inference = 0
 
-        def playback(text, cancel):
+        def playback(text, cancel, **_):
             # Produce real reply audio and inject a separate simulated loudspeaker echo.
             # The device callback must suppress those frames before they reach Silero.
             piper.reply_wave_bytes(text)

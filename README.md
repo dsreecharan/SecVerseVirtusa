@@ -30,10 +30,12 @@ SecVerse turns spoken prehospital observations into a structured, reviewable han
 ## See the workflow
 
 <p align="center">
-  <img src="assets/readme/secverse-desktop.png" alt="SecVerse Edge on Windows showing a synthetic encounter with confirmed findings, a corrected medication, and clinical timestamps" width="100%">
+  <img src="assets/readme/secverse-premium.webp" alt="SecVerse Edge showing voice activity, a synthetic encounter, simulated vital signs, and pending confirmations" width="100%">
   <br>
-  <sub>Windows V1.0 baseline screenshot. The timeline shows the original entry, its confirmed correction, and the stated and relative event times.</sub>
+  <sub>SecVerse Edge for Windows with a synthetic training encounter.</sub>
 </p>
+
+The **Overview** brings voice activity, current vitals and pending confirmations together. The **Clinical timeline** shows narration times, source transcripts and corrections. **Handover** previews the PDF and its supplement, with printing and structured data available from the same page. Choose light mode or reduced motion in **Settings**. [Native desktop design and verification](docs/premium-native-ui.md)
 
 | In the field | In the record |
 | --- | --- |
@@ -63,7 +65,7 @@ This development demo feeds Piper audio through Silero, MedASR, and MedGemma. It
 .\.venv\Scripts\python.exe -m scripts.demo --block-network --output data\unified-demo
 ```
 
-To try individual synthetic utterances in the desktop app, run `& '.\Run SecVerse.bat' --no-mic --synthetic-audio` and open **Voice intelligence**. [Microphone and synthetic demo workflows](docs/unified-demo.md)
+To try individual synthetic utterances in the desktop app, run `& '.\Run SecVerse.bat' --no-mic --synthetic-audio` and open **Voice assistant**. [Microphone and synthetic demo workflows](docs/unified-demo.md)
 
 ## Qualification
 

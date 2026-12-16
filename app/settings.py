@@ -22,6 +22,7 @@ class Settings:
     encounter_listen_seconds: float = 45
     simulator_scenario: str = "transport-demo"
     simulator_interval_seconds: float = 12
+    speaker: int | None = None
 
     @classmethod
     def local(cls) -> Settings:

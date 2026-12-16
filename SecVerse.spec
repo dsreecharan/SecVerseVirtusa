@@ -4,7 +4,8 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, co
 metadata = ['torch', 'transformers', 'tokenizers', 'huggingface-hub', 'safetensors',
             'litert-lm-api', 'piper-tts', 'openwakeword', 'onnxruntime', 'pypdfium2',
             'sounddevice', 'pydantic', 'pywebrtc-audio', 'sentencepiece']
-data = [('config/models.json', 'config'), ('config/rxnorm-ingredients.txt', 'config')]
+data = [('config/models.json', 'config'), ('config/rxnorm-ingredients.txt', 'config'),
+        ('assets/ui/lucide', 'assets/ui/lucide')]
 for module in ('piper_tts', 'pypdfium2_raw', 'transformers', 'litert_lm'):
     data += collect_data_files(module)
 for package in metadata:

@@ -37,30 +37,42 @@ class Piper:
 
         winsound.PlaySound(self.reply_wave_bytes(text), winsound.SND_MEMORY)
 
-    def play_interruptible(self, text: str, cancel: Event) -> Playback:
+    def play_interruptible(self, text: str, cancel: Event, *, device: int | None = None,
+                           on_level=None) -> Playback:
         import sounddevice as sd
 
         with wave.open(io.BytesIO(self.reply_wave_bytes(text)), "rb") as wav:
             rate, pcm = wav.getframerate(), wav.readframes(wav.getnframes())
         first_tick = None
+        last_level = 0.0
         position = 0
         finished = Event()
 
         def render(output, frames, timing, status):
-            nonlocal position, first_tick
+            nonlocal position, first_tick, last_level
             count = frames * 2
             piece = b"" if cancel.is_set() else pcm[position:position + count]
             output[:] = piece.ljust(count, b"\0")
             position += len(piece)
             if piece and first_tick is None:
                 first_tick = monotonic() + max(0.0, timing.outputBufferDacTime - timing.currentTime)
+            if piece and on_level and timing.currentTime - last_level >= .035:
+                samples = np.frombuffer(piece, dtype="<i2").astype(np.float32)
+                on_level(min(100, round(np.sqrt(np.mean(samples * samples)) / 100)))
+                last_level = timing.currentTime
             if cancel.is_set():
                 raise sd.CallbackAbort
             if position == len(pcm):
                 raise sd.CallbackStop
 
+        extra = None
+        if device is not None:
+            host = sd.query_devices(device, "output")["hostapi"]
+            if "WASAPI" in sd.query_hostapis(host)["name"]:
+                extra = sd.WasapiSettings(auto_convert=True)
         with sd.RawOutputStream(samplerate=rate, channels=1, dtype="int16", blocksize=round(rate * .02),
-                                callback=render, finished_callback=finished.set) as stream:
+                                device=device, extra_settings=extra, callback=render,
+                                finished_callback=finished.set) as stream:
             while not finished.wait(.05):
                 if cancel.is_set():
                     stream.abort()

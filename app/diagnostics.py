@@ -39,6 +39,10 @@ def machine() -> dict:
         gpu = process.stdout.strip()
     except (OSError, subprocess.SubprocessError) as error:
         gpu = f"Unavailable ({type(error).__name__})"
+    host_apis = sd.query_hostapis()
+    devices = [{"index": i, "name": device["name"], "api": host_apis[device["hostapi"]]["name"],
+                "input": device["max_input_channels"], "output": device["max_output_channels"]}
+               for i, device in enumerate(sd.query_devices())]
     return {
         "windows": platform.platform(),
         "python": sys.version.split()[0],
@@ -46,9 +50,10 @@ def machine() -> dict:
         "ram_total_mib": psutil.virtual_memory().total // 2**20,
         "ram_used_mib": psutil.virtual_memory().used // 2**20,
         "gpu_driver_compute_vram_total_vram_used_temp": gpu,
-        "audio_inputs": [{"index": i, "name": device["name"],
-                          "api": sd.query_hostapis(device["hostapi"])["name"]}
-                         for i, device in enumerate(sd.query_devices()) if device["max_input_channels"]],
+        "audio_inputs": [{key: device[key] for key in ("index", "name", "api")}
+                         for device in devices if device["input"]],
+        "audio_outputs": [{key: device[key] for key in ("index", "name", "api")}
+                          for device in devices if device["output"]],
     }
 
 
