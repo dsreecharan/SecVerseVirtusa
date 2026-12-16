@@ -50,6 +50,7 @@ class VoiceService:
         finished = monotonic()
         generation = outcome.generation if outcome else None
         metrics = {**evidence["asr"], "intelligence_backend": self.intelligence.backend,
+                   "captured_at": evidence["captured_at"],
                    "action_plan_valid": outcome.valid if outcome else False,
                    "proposed_actions": outcome.proposed if outcome else (),
                    "handled_actions": outcome.handled if outcome else (),

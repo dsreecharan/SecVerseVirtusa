@@ -17,7 +17,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
-from app.encounters import PENDING, describe
+from app.encounters import PENDING, describe, narration_clinical_time, utterance_capture_times
 from app.storage import Store, utc_now
 
 NAVY = colors.HexColor("#102132")
@@ -42,7 +42,12 @@ def report_status(record: dict) -> str:
     return "REVIEWED" if record["status"] == "closed" and verified and not pending else "DRAFT / UNRESOLVED"
 
 
-def clinical_clock(event: dict) -> str:
+def clinical_clock(event: dict, captured_at: str | None = None, *, local: bool = False) -> str:
+    if narration_time := narration_clinical_time(event, captured_at):
+        timestamp = datetime.fromisoformat(narration_time)
+        clock = (timestamp.astimezone().strftime("%d %b %H:%M:%S") if local else
+                 timestamp.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
+        return f"{clock} (narration)"
     time = event.get("clinical_time") or event.get("time_expression") or "Time unknown"
     if day := event.get("clinical_day_offset"):
         time += f" ({day:+d} day)"
@@ -51,8 +56,8 @@ def clinical_clock(event: dict) -> str:
     return time
 
 
-def event_line(event: dict) -> str:
-    time = clinical_clock(event)
+def event_line(event: dict, captured_at: str | None = None) -> str:
+    time = clinical_clock(event, captured_at)
     if event["kind"] == "device":
         value = event["fields"]["value"]
         reading = f"{value} {event['fields']['unit']}" if value is not None else "unavailable, poor signal"
@@ -60,10 +65,12 @@ def event_line(event: dict) -> str:
     return f"{time} | {event['verification'].upper()} | {describe(event)}"
 
 
-def vital_value(event: dict) -> str:
+def vital_value(event: dict, captured_at: str | None = None) -> str:
     fields = event["fields"]
     raw_time = event.get("clinical_time")
-    if raw_time and "T" in raw_time:
+    if narration_clinical_time(event, captured_at):
+        time = clinical_clock(event, captured_at)
+    elif raw_time and "T" in raw_time:
         time = datetime.fromisoformat(raw_time).astimezone(timezone.utc).strftime("%H:%M:%S UTC")
     else:
         time = raw_time or "time unknown"
@@ -132,6 +139,7 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     closed = record["closed_at"] or "Open"
     write(f"Documentation opened {record['started_at']}  /  Closed {closed}", small)
 
+    capture_times = utterance_capture_times(record)
     events = [event for event in record["events"] if event["verification"] not in {"rejected", "superseded"}]
     pending = [event for event in events if event["verification"] in PENDING]
     confirmed = [event for event in events if event["verification"] == "confirmed"]
@@ -177,11 +185,11 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     course = reassessments[-1:] + reactions[-2:]
     if interventions and heading("Documented medications and procedures"):
         for event in intervention_summary:
-            write(event_line(event), small)
+            write(event_line(event, capture_times.get(event.get("utterance_id"))), small)
         overflow |= len(interventions) > 4
     if course and heading("Changes and reported concerns"):
         for event in course:
-            write(event_line(event), small)
+            write(event_line(event, capture_times.get(event.get("utterance_id"))), small)
         overflow |= len(reassessments) > 1 or len(reactions) > 2
     if (device or any(event["kind"] == "vital" for event in confirmed)) and heading("Initial and latest measurements"):
         spoken = [event for event in confirmed if event["kind"] == "vital"]
@@ -194,9 +202,10 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
                 if source == "Documented":
                     known = [item for item in valid if item.get("clinical_time")]
                     valid = sorted(known, key=timeline_order) if len(known) == len(valid) else valid
-                reading = f"Initial {vital_value(valid[0])}" if valid else "No valid reading"
+                reading = (f"Initial {vital_value(valid[0], capture_times.get(valid[0].get('utterance_id')))}"
+                           if valid else "No valid reading")
                 if len(valid) > 1:
-                    reading += f"  /  Latest {vital_value(valid[-1])}"
+                    reading += f"  /  Latest {vital_value(valid[-1], capture_times.get(valid[-1].get('utterance_id')))}"
                 if samples[-1]["fields"].get("value") is None:
                     reading += "  /  Most recent sample unavailable"
                 if not write(f"{source}  |  {measurement}  |  {reading}", small):
@@ -212,7 +221,7 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
                 "demographics", "incident", "history", "allergies", "pickup"
             }:
                 continue
-            if not write(event_line(event)):
+            if not write(event_line(event, capture_times.get(event.get("utterance_id")))):
                 break
             shown += 1
     if shown == 0 and not overflow:
@@ -237,7 +246,8 @@ def timeline_order(event: dict) -> tuple:
     clock = event.get("clinical_time")
     if clock and len(clock) == 5 and event["assertion"] != "historical":
         return 0, event.get("clinical_day_offset", 0), clock
-    return 1, 0, event["created_at"]
+    narration = narration_clinical_time(event)
+    return 1, 0, narration or event["created_at"]
 
 
 def supplement_pdf(path: Path, record: dict) -> None:
@@ -245,8 +255,10 @@ def supplement_pdf(path: Path, record: dict) -> None:
     header = ParagraphStyle("SupplementTitle", parent=style, fontName="Helvetica-Bold", fontSize=17, leading=22)
     content = [Paragraph("Detailed encounter record", header),
                Paragraph(escape(f"Synthetic patient {record['patient']['id']}"), style), Spacer(1, 12)]
+    capture_times = utterance_capture_times(record)
     for event in record["events"]:
-        content.append(Paragraph(escape(event_line(event)), style))
+        captured_at = capture_times.get(event.get("utterance_id"))
+        content.append(Paragraph(escape(event_line(event, captured_at)), style))
         if event["kind"] != "device" and event["kind"] != "observation":
             content.append(Paragraph(escape("Source: " + event["text"]), style))
         content.append(Spacer(1, 8))
@@ -269,6 +281,7 @@ def fhir_lite(record: dict, export_id: str, timestamp: str) -> dict:
          "status": "finished" if record["status"] == "closed" else "in-progress",
          "period": {"start": record["started_at"], **({"end": record["closed_at"]} if record["closed_at"] else {})}},
     ]
+    capture_times = utterance_capture_times(record)
     for event in record["events"]:
         if event["verification"] != "confirmed" or event["unresolved"]:
             continue
@@ -296,7 +309,10 @@ def fhir_lite(record: dict, export_id: str, timestamp: str) -> dict:
                         "valueString": describe(event)}
         else:
             continue
-        if event.get("clinical_time"):
+        captured_at = capture_times.get(event.get("utterance_id"))
+        if narration_clinical_time(event, captured_at):
+            resource["note"] = [{"text": f"Clinical time {clinical_clock(event, captured_at)}."}]
+        elif event.get("clinical_time"):
             resource["note"] = [{"text": f"Stated time {clinical_clock(event)}."}]
         resources.append(resource)
     return {"resourceType": "Bundle", "id": export_id, "type": "collection", "timestamp": timestamp,

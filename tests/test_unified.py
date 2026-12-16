@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-from app.audio.medasr import normalize_transcript
-from app.encounters import Encounters
+from app.audio.capture import Utterance
+from app.audio.medasr import Transcript, normalize_transcript
+from app.encounters import Encounters, utterance_capture_times
 from app.intelligence.controller import Controller
 from app.intelligence.provider import Generation
 from app.intelligence.schema import parse_plan
+from app.reporting import event_line
+from app.settings import Settings
 from app.storage import Store
+from app.voice import VoiceService
 
 
 class LocalProposal:
@@ -50,6 +56,45 @@ def test_multiaction_start_and_record_preserve_whole_transcript_and_evidence(sys
     assert event["verification"] == "pending"
     assert record["utterances"][0]["transcript"] == text
     assert record["utterances"][0]["asr"]["raw_text"] == raw
+
+
+def test_capture_time_flows_from_audio_to_transcript_and_handover(system, tmp_path):
+    controller, model, workflow = system
+    opened_at = "2026-12-15T10:10:00.000+00:00"
+    step(system, "Open a fresh patient record.", {"op": "start"},
+         source={"source": "microphone", "captured_at": opened_at})
+    captured_at = "2026-12-15T10:11:12.456+00:00"
+    text = "Patient reports pain in the left shoulder."
+    model.plan = json.dumps({"v": 1, "a": [{"op": "record", "quote": "left shoulder"}]})
+    service = VoiceService.__new__(VoiceService)
+    service.settings = Settings(models=tmp_path, data=tmp_path)
+    service.progress = lambda _: None
+    service.asr = SimpleNamespace(transcribe=lambda _: Transcript(text, text, 45, "cpu"))
+    service.intelligence = model
+    service.controller = controller
+
+    _, evidence = service.route(Utterance(np.zeros(512, dtype=np.int16), captured_at))
+
+    record = workflow.active()
+    entry, = record["events"]
+    assert record["started_at"] == opened_at
+    assert evidence["captured_at"] == record["utterances"][0]["captured_at"] == captured_at
+    assert entry["clinical_time"] == captured_at
+    assert entry["time_source"] == "narration"
+    source_time = utterance_capture_times(record)[entry["utterance_id"]]
+    label = "2026-12-15 10:11:12 UTC (narration) | PENDING"
+    assert event_line(entry, source_time).startswith(label)
+    assert event_line({**entry, "time_source": "unknown", "clinical_time": None}, source_time).startswith(label)
+
+    newer = {"source": "microphone", "captured_at": "2026-12-15T10:12:22.500+00:00"}
+    step(system, "Actually, it was the right one.", {"op": "correct"}, source=newer)
+    assert workflow.active()["events"][-1]["clinical_time"] == captured_at
+    text = "At 14:10 a splint was applied."
+    step(system, text, {"op": "record", "quote": "a splint was applied"}, source=newer)
+    assert workflow.active()["events"][-1]["clinical_time"] == "14:10"
+    past = "The patient reported dizziness yesterday."
+    step(system, past, {"op": "record", "quote": "dizziness"}, source=newer)
+    assert workflow.active()["events"][-1]["clinical_time"] is None
 
 
 @pytest.mark.parametrize("raw", [

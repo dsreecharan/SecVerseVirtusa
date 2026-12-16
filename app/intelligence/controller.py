@@ -213,7 +213,7 @@ class Controller:
         if op == "greet":
             return Reply("I’m listening. How can I help with the patient record?")
         if op == "start":
-            return self.workflow.start()
+            return self.workflow.start(source)
         if not current:
             return Reply("There’s no open patient record. Ask me to start one when you’re ready.")
         if current["close_requested"] and op not in {"close_confirm", "cancel_close", "close", "summary", "query"}:

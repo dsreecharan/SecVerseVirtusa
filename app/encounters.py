@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import uuid4
 
 from app.clinical.context import link_context, relate, usable
@@ -14,6 +15,7 @@ from app.clinical.models import Entity
 from app.storage import Store, utc_now
 
 PENDING = {"pending", "deferred"}
+AUDIO_SOURCES = {"microphone", "synthetic_audio", "recorded_human"}
 ALIASES = {
     "start": {"start a new encounter", "start new encounter", "start encounter", "start patient documentation",
               "begin encounter", "begin patient documentation", "start a patient record", "begin documentation"},
@@ -92,6 +94,32 @@ def describe(event: dict) -> str:
     return f"{event['label']}{detail}. {status.capitalize()}.{missing}"
 
 
+def audio_capture_time(source: dict | None) -> str | None:
+    if not source or source.get("source") not in AUDIO_SOURCES:
+        return None
+    value = source.get("captured_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        return value if datetime.fromisoformat(value).utcoffset() is not None else None
+    except ValueError:
+        return None
+
+
+def utterance_capture_times(record: dict) -> dict[str, str]:
+    return {utterance["id"]: captured_at for utterance in record.get("utterances", ())
+            if (captured_at := audio_capture_time(utterance))}
+
+
+def narration_clinical_time(event: dict, captured_at: str | None = None) -> str | None:
+    if event.get("time_source") == "narration":
+        return event.get("clinical_time")
+    if (event.get("clinical_time") or event.get("time_expression") or event.get("time_source", "unknown") != "unknown"
+            or event["assertion"] in {"historical", "planned"}):
+        return None
+    return captured_at
+
+
 class Encounters:
     def __init__(self, store: Store, extract: Callable[[str], list[Entity]]):
         self.store = store
@@ -120,15 +148,16 @@ class Encounters:
     def current(self) -> dict | None:
         return self.store.get(self.last_id) if self.last_id else None
 
-    def start(self) -> Reply:
+    def start(self, source: dict | None = None) -> Reply:
         if self.active_id:
             return Reply("An encounter is already open.")
         identifier = str(uuid4())
+        captured_at = audio_capture_time(source)
         self.store.save({
             "id": identifier, "patient": {"id": "SIM-" + identifier[:8].upper(), "synthetic": True},
-            "started_at": utc_now(), "closed_at": None, "status": "active", "events": [], "utterances": [],
+            "started_at": captured_at or utc_now(), "closed_at": None, "status": "active", "events": [], "utterances": [],
             "focus": None, "correction_target": None, "close_requested": False, "simulator_connected": False,
-        }, "encounter_started", {})
+        }, "encounter_started", {"captured_at": captured_at} if captured_at else {})
         self.active_id = self.last_id = identifier
         return Reply("New synthetic patient encounter started.")
 
@@ -138,7 +167,7 @@ class Encounters:
             return Reply("Please repeat a shorter statement.")
         intent = parse_intent(text)
         if intent == "start":
-            return self.start()
+            return self.start(source)
         if intent in {"report", "print"}:
             if self.last_id:
                 return Reply("", intent)
@@ -189,8 +218,12 @@ class Encounters:
                 return Reply("Say close encounter first.")
             if not self.heard_readback((current["id"], current.get("close_request_version", 0)), source):
                 return Reply("Say close encounter again and wait for the closure prompt.")
-            current.update(status="closed", closed_at=utc_now(), close_requested=False, simulator_connected=False)
-            self.store.save(current, "encounter_closed", {})
+            captured_at = audio_capture_time(source)
+            if captured_at and datetime.fromisoformat(captured_at) < datetime.fromisoformat(current["started_at"]):
+                captured_at = None
+            current.update(status="closed", closed_at=captured_at or utc_now(), close_requested=False,
+                           simulator_connected=False)
+            self.store.save(current, "encounter_closed", {"captured_at": captured_at} if captured_at else {})
             self.active_id = None
             return Reply("Encounter closed.", "closed")
         if intent == "cancel_close":
@@ -232,6 +265,10 @@ class Encounters:
             entry.update(id=str(uuid4()), utterance_id=source_id, created_at=utc_now(), verification="pending",
                          version=1, confirmed_at=None)
         link_context(entries, current["events"])
+        captured_at = audio_capture_time(source)
+        for entry in entries:
+            if clinical_time := narration_clinical_time(entry, captured_at):
+                entry.update(clinical_time=clinical_time, time_source="narration")
         current["events"].extend(entries)
         current["focus"] = entries[0]["id"] if len(entries) == 1 else None
         self.store.save(current, "entries_recorded", {"utterance_id": source_id, "entries": entries})
@@ -391,6 +428,9 @@ class Encounters:
             return Reply("Please state the corrected site or time.")
         source_id = self.add_utterance(current, text, source)
         correction = deepcopy(original)
+        original_capture = utterance_capture_times(current).get(original.get("utterance_id"))
+        if original_time := narration_clinical_time(original, original_capture):
+            correction.update(clinical_time=original_time, time_source="narration")
         # A correction to an unconfirmed replacement supersedes its underlying original after approval.
         supersedes = original["supersedes"] if original.get("supersedes") and original["verification"] in PENDING else original["id"]
         if supersedes != original["id"]:

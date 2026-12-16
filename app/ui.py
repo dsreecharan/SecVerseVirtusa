@@ -13,13 +13,14 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from app.encounters import PENDING, describe
+from app.encounters import PENDING, describe, utterance_capture_times
 from app.reporting import clinical_clock, timeline_order
 from app.settings import Settings
 from app.worker import Worker
 
 PAGES = ("Overview", "Encounter timeline", "Voice intelligence", "Simulated monitor",
          "Patient records", "Reports & export", "System diagnostics", "Settings")
+DOCUMENTATION_COLUMNS = ("Clinical time", "Type", "Documentation", "Verification")
 STYLE = """
 QWidget { background: #111B28; color: #DFEAF3; font-family: 'Segoe UI'; font-size: 14px; }
 QLabel#Brand { color: #F0F7FC; font-size: 25px; font-weight: 650; }
@@ -314,14 +315,14 @@ class Window(QMainWindow):
         self.ready_label = label("Initialising local models", "Caption")
         layout.addWidget(self.ready_label)
         layout.addWidget(label("Recent documentation", "Section"))
-        self.recent = table(("Clinical time", "Type", "Documentation", "Verification"), 2)
+        self.recent = table(DOCUMENTATION_COLUMNS, 2)
         layout.addWidget(self.recent, 1)
 
     def build_timeline(self) -> None:
         layout = self.page()
         self.timeline_status = label("Waiting for an encounter", "Caption")
         layout.addWidget(self.timeline_status)
-        self.timeline = table(("Clinical time", "Type", "Documentation", "Verification"), 2)
+        self.timeline = table(DOCUMENTATION_COLUMNS, 2)
         layout.addWidget(self.timeline, 1)
         self.evidence_toggle = QPushButton("Show selected entry evidence")
         self.evidence_toggle.setCheckable(True)
@@ -499,7 +500,8 @@ class Window(QMainWindow):
             timing += f"  ·  Route and store {evidence['clinical_and_store_ms']} ms"
         if evidence.get("capture_to_reply_ms") is not None:
             timing += f"  ·  Last speech frame to reply {evidence['capture_to_reply_ms']} ms"
-        self.voice_log.appendPlainText(f"{evidence['device']}  |  {timing}\n{evidence['text']}\n")
+        captured = local_clock(evidence.get("captured_at"))
+        self.voice_log.appendPlainText(f"Audio captured {captured}  |  {evidence['device']}  |  {timing}\n{evidence['text']}\n")
 
     def tick(self) -> None:
         record = self.current
@@ -531,8 +533,11 @@ class Window(QMainWindow):
         self.encounter_metric.setText(record["patient"]["id"] if record and record["status"] != "closed" else
                                       "No open encounter")
         self.pending_metric.setText(str(sum(item["verification"] in PENDING for item in events)))
+        capture_times = utterance_capture_times(record or {})
+
         def display(item):
-            return clinical_clock(item), item["kind"].capitalize(), describe(item), item["verification"].capitalize()
+            time = clinical_clock(item, capture_times.get(item.get("utterance_id")), local=True)
+            return time, item["kind"].capitalize(), describe(item), item["verification"].capitalize()
 
         documented = [item for item in events if item["kind"] != "device"]
         fill_table(self.recent, [display(item) for item in reversed(documented[-8:])])
@@ -578,6 +583,7 @@ class Window(QMainWindow):
         utterance = next((item for item in record.get("utterances", []) if item["id"] == event["utterance_id"]), {})
         evidence = {
             "utterance": utterance.get("transcript"),
+            "captured_at": utterance.get("captured_at"),
             "raw_asr_transcript": utterance.get("asr", {}).get("raw_text"),
             "model_entities": event.get("entities", []),
             "event": {key: event.get(key) for key in ("label", "kind", "assertion", "reported_by", "fields", "span",
