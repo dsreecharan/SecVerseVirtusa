@@ -223,3 +223,48 @@ def test_retrieval_is_confirmed_only_and_isolates_closed_encounters(system):
     reading = step(system, "What was the pressure earlier?", {"op": "query", "topic": "blood_pressure"})
     assert "No confirmed" in reading.reply.text
     assert not system[1].prompt["entries"]
+
+
+@pytest.mark.parametrize("phrase", [
+    "Finish the encounter.",
+    "inish the encounter.",
+    "] finish the encounter.]",
+    "Close this encounter.",
+])
+def test_standalone_finish_requests_prompt_and_requires_fresh_spoken_approval(system, phrase):
+    controller, model, workflow = system
+    step(system, "Open a fresh patient record.", {"op": "start"})
+    model.plan = '{"v":1,"a":[{"op":"summary"}]}'
+    before = model.prompt
+    microphone = {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"}
+
+    asked = controller.route(phrase, microphone)
+    assert asked.handled == ("close",)
+    assert asked.generation is None and model.prompt == before
+    assert workflow.active()["close_requested"]
+    assert controller.route("Confirm close.", microphone).reply.operation is None
+
+    workflow.mark_readback_delivered(asked.reply.review_target)
+    early = {**microphone, "captured_at": "2000-01-01T00:00:00+00:00"}
+    assert controller.route("Confirm close.", early).reply.operation is None
+    assert controller.route("Yes.close the encounter.", microphone).reply.operation == "closed"
+    assert workflow.current()["status"] == "closed"
+
+
+@pytest.mark.parametrize("speech", [
+    "Don't finish the encounter.",
+    "Should we finish the encounter?",
+    "The caller said to finish the encounter.",
+    "Finish the encounter?",
+    "[Echo] Finish the encounter.",
+])
+def test_finish_routing_leaves_ambiguous_speech_to_local_interpretation(system, speech):
+    controller, model, workflow = system
+    step(system, "Open a fresh patient record.", {"op": "start"})
+    model.plan = '{"v":1,"a":[{"op":"ask"}]}'
+
+    result = controller.route(speech)
+
+    assert result.generation is not None
+    assert model.prompt["utterance"] == speech
+    assert not workflow.active()["close_requested"]

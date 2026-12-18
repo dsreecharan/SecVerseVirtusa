@@ -16,6 +16,7 @@ from app.encounters import PENDING, describe, utterance_capture_times
 from app.reporting import clinical_clock, timeline_order
 from app.settings import Settings
 from app.ui_components import THEMES, EventList, VoiceWave, card, icon, label, stylesheet
+from app.ui_edit import EntryEditor
 from app.ui_report import DocumentJob, paint_print_job, preview_page, print_pdf
 from app.worker import Worker
 
@@ -145,8 +146,12 @@ class Window(QMainWindow):
         self.reduced_motion = self.preferences.value("reduced_motion", False, type=bool)
         self.theme = THEMES[self.theme_name]
         self.current = None
+        self.timeline_override = None
+        self.history_record = None
+        self.entry_editor = None
         self.record_list = []
         self.latest_path = None
+        self.report_encounter_id = None
         self.history_path = None
         self.report_pages = 0
         self.report_index = 0
@@ -468,7 +473,12 @@ class Window(QMainWindow):
     def build_timeline(self) -> None:
         layout = self.page()
         self.timeline_status = label("Waiting for an encounter", "Caption")
-        layout.addWidget(self.timeline_status)
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(self.timeline_status, 1)
+        self.current_timeline_button = self.make_button("Current encounter", "chevron-left", self.show_current_timeline)
+        self.current_timeline_button.hide()
+        toolbar.addWidget(self.current_timeline_button)
+        layout.addLayout(toolbar)
         split = QSplitter()
         split.setChildrenCollapsible(False)
         catalogue, listing = card()
@@ -476,6 +486,7 @@ class Window(QMainWindow):
         listing.addWidget(label("Clinical entries", "Section"))
         self.timeline = self.event_list()
         self.timeline.itemSelectionChanged.connect(self.inspect_event)
+        self.timeline.itemDoubleClicked.connect(lambda *_: self.edit_current_entry())
         self.empty_timeline = label("Start an encounter to document a clinical entry.", "Caption")
         listing.addWidget(self.empty_timeline)
         listing.addWidget(self.timeline, 1)
@@ -488,6 +499,8 @@ class Window(QMainWindow):
         self.evidence_panel = readout()
         self.evidence_panel.setPlaceholderText("Transcript and correction details")
         evidence_layout.addWidget(self.evidence_panel, 1)
+        self.edit_button = self.make_button("Edit entry", "clipboard-list", self.edit_current_entry, primary=True)
+        evidence_layout.addWidget(self.edit_button)
         self.raw_button = self.make_button("Show raw evidence", "clipboard-list")
         self.raw_button.setCheckable(True)
         self.raw_button.toggled.connect(self.inspect_event)
@@ -593,6 +606,9 @@ class Window(QMainWindow):
         details.addWidget(self.history_table, 1)
         self.history_button = self.make_button("Open saved handover", "file-text", self.open_history)
         self.history_button.setEnabled(False)
+        self.history_entries_button = self.make_button("Open clinical entries", "clipboard-list", self.open_history_entries)
+        self.history_entries_button.setEnabled(False)
+        details.addWidget(self.history_entries_button)
         details.addWidget(self.history_button)
         split.addWidget(audit)
         split.setSizes([340, 620])
@@ -735,6 +751,9 @@ class Window(QMainWindow):
         worker.diagnostics.connect(self.update_diagnostics)
         worker.report.connect(self.show_report)
         worker.export_failed.connect(lambda error: self.report_status.setText(f"Export failed. {error}"))
+        worker.manual_preview.connect(self.manual_preview_ready)
+        worker.manual_saved.connect(self.manual_edit_saved)
+        worker.manual_error.connect(self.manual_edit_error)
         worker.print_report.connect(self.print_voice)
         worker.history.connect(self.show_history)
 
@@ -744,6 +763,7 @@ class Window(QMainWindow):
         self.backends.setText(f"MedASR {detail['asr'].upper()}  ·  MedGemma {detail['intelligence']}  ·  {detail['audio']}")
         self.refresh.setEnabled(True)
         self.refresh_voice()
+        self.inspect_event()
         if detail["fallback"]:
             self.show_problem("Local CPU fallback. " + detail["fallback"])
 
@@ -843,9 +863,14 @@ class Window(QMainWindow):
             end = datetime.fromisoformat(record["closed_at"]) if record["closed_at"] else datetime.now(timezone.utc)
             duration = str(max(end - started, timedelta())).split(".")[0]
             self.encounter_clock.setText(f"Opened {local_clock(record['started_at'])}  ·  {duration}")
-            self.timeline_status.setText(f"{record['patient']['id']}  /  {record['status'].capitalize()}  /  {duration}")
         else:
             self.encounter_clock.clear()
+        timeline_record = self.timeline_override or record
+        if self.timeline_override:
+            self.timeline_status.setText(f"{timeline_record['patient']['id']}  /  {timeline_record['status'].capitalize()}")
+        elif timeline_record:
+            self.timeline_status.setText(f"{record['patient']['id']}  /  {record['status'].capitalize()}  /  {duration}")
+        else:
             self.timeline_status.setText("Waiting for an encounter")
         if record and record["simulator_connected"]:
             source = self.last_device_sample
@@ -870,7 +895,7 @@ class Window(QMainWindow):
             title, symbol = "Reported reaction", "triangle-alert"
         elif any(item["type"] == "reportedly_associated_with" for item in event.get("relationships", ())):
             title, symbol = "Reported association", "triangle-alert"
-        if event.get("supersedes"):
+        if event.get("supersedes") or event.get("replaces_draft"):
             title = "Correction · " + title
         status = verification.capitalize()
         if verification == "confirmed" and (event["assertion"] in {"unknown", "uncertain"} or event["unresolved"]):
@@ -904,14 +929,12 @@ class Window(QMainWindow):
         capture_times = utterance_capture_times(record or {})
         rows = {event["id"]: self.event_row(event, capture_times) for event in documented}
         waiting = [event for event in documented if event["verification"] in PENDING]
-        self.timeline.set_rows([rows[event["id"]] for event in sorted(documented, key=timeline_order)])
         self.recent.set_rows([rows[event["id"]] for event in reversed(documented[-8:])])
         self.pending.set_rows([rows[event["id"]] for event in waiting])
-        self.empty_timeline.setVisible(not documented)
         self.empty_recent.setVisible(not documented)
         self.confirmation_title.setText(f"Awaiting confirmation ({len(waiting)})" if waiting else "Awaiting confirmation")
         self.confirmation_hint.setText("Review aloud after the readback" if waiting else "No entries awaiting confirmation")
-        self.inspect_event()
+        self.update_timeline()
         self.update_vitals(documented, simulated, capture_times)
         self.update_trace()
         self.tick()
@@ -1003,7 +1026,27 @@ class Window(QMainWindow):
 
     def open_event(self, item: QListWidgetItem) -> None:
         identifier = item.data(Qt.ItemDataRole.UserRole)["id"]
+        self.show_current_timeline()
         self.navigate(1)
+        self.select_timeline_entry(identifier)
+
+    def update_timeline(self) -> None:
+        record = self.timeline_override or self.current or {}
+        captured = utterance_capture_times(record)
+        events = [event for event in record.get("events", ()) if event["kind"] != "device"]
+        self.timeline.set_rows([self.event_row(event, captured) for event in sorted(events, key=timeline_order)])
+        self.empty_timeline.setVisible(not events)
+        self.current_timeline_button.setVisible(self.timeline_override is not None)
+        self.inspect_event()
+
+    def show_current_timeline(self) -> None:
+        if self.timeline_override:
+            self.timeline_override = None
+            self.saved.setCurrentRow(-1)
+            self.update_timeline()
+            self.tick()
+
+    def select_timeline_entry(self, identifier: str) -> None:
         for index, row in enumerate(self.timeline.rows):
             if row["id"] == identifier:
                 self.timeline.setCurrentRow(index)
@@ -1011,11 +1054,16 @@ class Window(QMainWindow):
                 self.inspect_event()
                 break
 
-    def inspect_event(self) -> None:
+    def timeline_selection(self) -> tuple[dict, dict | None]:
         selected = self.timeline.currentItem()
         identifier = selected.data(Qt.ItemDataRole.UserRole)["id"] if selected else None
-        record = self.current or {}
+        record = self.timeline_override or self.current or {}
         event = next((item for item in record.get("events", ()) if item["id"] == identifier), None)
+        return record, event
+
+    def inspect_event(self) -> None:
+        record, event = self.timeline_selection()
+        self.edit_button.setEnabled(event is not None and self.models_ready)
         self.raw_button.setEnabled(event is not None)
         self.raw_button.setText("Show transcript" if self.raw_button.isChecked() else "Show raw evidence")
         if event is None:
@@ -1034,7 +1082,8 @@ class Window(QMainWindow):
                         "original_entry": original, "corrections": corrections}
             self.evidence_panel.setPlainText(json.dumps(evidence, indent=2, ensure_ascii=False))
             return
-        lines = ["Transcript", utterance.get("transcript") or event["text"], "",
+        source = "Manual correction" if utterance.get("source") == "manual_edit" else "Transcript"
+        lines = [source, utterance.get("transcript") or event["text"], "",
                  "Recorded detail", describe(event), "", f"Clinical time  ·  {clinical_clock(event, utterance.get('captured_at'), local=True)}",
                  f"Assertion  ·  {event['assertion'].replace('_', ' ').capitalize()}"]
         if event.get("reported_by"):
@@ -1047,6 +1096,52 @@ class Window(QMainWindow):
             lines.extend(("", "Revisions", *(f"v{item['version']}  ·  {item['verification'].capitalize()}  ·  {describe(item)}"
                                               for item in corrections)))
         self.evidence_panel.setPlainText("\n".join(lines))
+
+    def edit_current_entry(self) -> None:
+        record, entry = self.timeline_selection()
+        if not entry or not self.models_ready or self.entry_editor:
+            return
+        editor = EntryEditor(record, entry, self)
+        editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        editor.review_requested.connect(lambda request: self.worker.submit("preview_edit", request))
+        editor.save_requested.connect(lambda review: self.worker.submit("save_edit", review))
+        editor.finished.connect(self.release_entry_editor)
+        self.entry_editor = editor
+        editor.open()
+
+    def release_entry_editor(self) -> None:
+        self.entry_editor = None
+
+    def manual_preview_ready(self, preview) -> None:
+        if self.entry_editor:
+            self.entry_editor.show_review(preview)
+
+    def manual_edit_error(self, edit, message: str) -> None:
+        if self.entry_editor:
+            self.entry_editor.show_error(edit, message)
+
+    def manual_edit_saved(self, record: dict, entry_id: str) -> None:
+        if self.entry_editor:
+            self.entry_editor.accept()
+        if self.timeline_override and self.timeline_override["id"] == record["id"]:
+            self.timeline_override = record
+        self.update_timeline()
+        self.select_timeline_entry(entry_id)
+        self.tick()
+        selected = self.saved.currentItem()
+        if selected and selected.data(Qt.ItemDataRole.UserRole) == record["id"]:
+            self.select_history(selected, None)
+        if self.report_encounter_id == record["id"]:
+            self.latest_path = None
+            self.preview_request = None
+            self.preview_image = None
+            self.preview.setText("Generate a new handover to include the edited entry.")
+            self.report_tabs.setTabEnabled(1, False)
+            self.report_pages = self.report_index = 0
+            self.update_report_paging()
+            for button in (self.reports_open, self.reports_print, self.report_data):
+                button.setEnabled(False)
+            self.report_status.setText("Encounter edited. Generate a new handover.")
 
     def update_records(self, incoming) -> None:
         if isinstance(incoming, list):
@@ -1073,8 +1168,10 @@ class Window(QMainWindow):
             self.select_history(None, None)
 
     def select_history(self, item, previous) -> None:
+        self.history_record = None
         self.history_path = None
         self.history_button.setEnabled(False)
+        self.history_entries_button.setEnabled(False)
         self.export_button.setEnabled(bool(item or self.current))
         fill_table(self.history_table, [])
         if item:
@@ -1086,11 +1183,23 @@ class Window(QMainWindow):
     def show_history(self, record: dict, audit: list, path) -> None:
         item = self.saved.currentItem()
         if item and item.data(Qt.ItemDataRole.UserRole) == record["id"]:
+            self.history_record = record
             self.history_status.setText(f"{record['patient']['id']}  ·  {len(audit)} audit entries")
             fill_table(self.history_table, [(local_clock(event["at"]), event["action"].replace("_", " ").capitalize())
                                             for event in reversed(audit)])
             self.history_path = path
             self.history_button.setEnabled(bool(path))
+            self.history_entries_button.setEnabled(True)
+
+    def open_history_entries(self) -> None:
+        if self.history_record:
+            if self.current and self.current["id"] == self.history_record["id"]:
+                self.timeline_override = None
+            else:
+                self.timeline_override = self.history_record
+            self.update_timeline()
+            self.tick()
+            self.navigate(1)
 
     def update_diagnostics(self, payload: dict) -> None:
         self.details.setPlainText(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -1120,10 +1229,13 @@ class Window(QMainWindow):
     def export_current(self) -> None:
         self.report_status.setText("Generating handover…")
         selected = self.saved.currentItem()
-        self.worker.submit("export", selected.data(Qt.ItemDataRole.UserRole) if selected else None)
+        target = (self.timeline_override["id"] if self.timeline_override else
+                  selected.data(Qt.ItemDataRole.UserRole) if selected else None)
+        self.worker.submit("export", target)
 
     def show_report(self, export) -> None:
         self.latest_path = export.folder / "handover.pdf"
+        self.report_encounter_id = export.encounter_id
         self.report_status.setText(f"{export.status}  ·  PDF and structured files saved")
         self.report_index = 0
         self.report_pages = 0

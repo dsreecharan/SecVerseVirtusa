@@ -31,6 +31,7 @@ class Export:
     folder: Path
     status: str
     report_id: str
+    encounter_id: str | None = None
 
 
 def report_status(record: dict) -> str:
@@ -385,4 +386,4 @@ def generate(store: Store, encounter_id: str, directory: Path) -> Export:
         except Exception:
             final.rename(staging)
             raise
-    return Export(final, status, report_id)
+    return Export(final, status, report_id, encounter_id)

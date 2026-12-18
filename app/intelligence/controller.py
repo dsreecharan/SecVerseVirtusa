@@ -10,16 +10,18 @@ from app.clinical.events import extract_events, points
 from app.clinical.models import Entity
 from app.encounters import Encounters, Reply, describe
 from app.intelligence.provider import Generation, IntelligenceProvider, MODEL_ID
-from app.intelligence.schema import Action, Plan, RecordAction, parse_plan
+from app.intelligence.schema import Action, Plan, RecordAction, SimpleAction, parse_plan
 
 REVIEW = {"confirm", "reject", "defer", "close_confirm"}
 AFFIRM = re.compile(
     r"(?:yes(?:,? (?:please )?(?:that(?:'?s| is) correct|confirm(?: (?:it|that entry|the entry))?))?"
     r"|confirm(?: (?:it|that|that entry|this entry|the entry|entry))?|(?:that(?:'?s| is) )?correct|that'?s right)", re.I,
 )
+CLOSE_REQUEST = re.compile(r"(?:please )?(?:finish|inish|close|end) (?:(?:the|this) )?(?:current )?encounter"
+                           r"(?:,? (?:now|please))?")
 CLOSE_APPROVAL = re.compile(
-    r"(?:(?:yes|okay)[, ]+)?(?:please )?(?:confirm (?:close(?: encounter)?|encounter closure)|"
-    r"(?:go ahead and )?close (?:the |this )?encounter)", re.I,
+    r"(?:(?:yes|okay) )?(?:please )?confirm (?:close(?: (?:the |this )?encounter)?|encounter closure)|"
+    r"(?:(?:yes|okay) (?:please |go ahead and )?|go ahead and )close (?:(?:the|this) )?encounter"
 )
 NEGATIVE_COMMAND = re.compile(r"\b(?:don't|didn't|do not|did not|never|should we|might|maybe|if|was told|was asked|"
                               r"(?:caller|patient|responder) (?:said|asked)|(?:say|says|said) to)\b", re.I)
@@ -41,6 +43,22 @@ MEASUREMENTS = {"blood_pressure": "Blood Pressure", "heart_rate": "Heart Rate", 
                 "pain_score": "Pain Score"}
 KINDS = {"findings": "finding", "medication": "medication", "procedures": "procedure", "vitals": "vital"}
 CLARIFICATION = "Please repeat what you’d like me to document or do."
+
+
+def normalized_command(text: str) -> str:
+    spoken = " ".join(text.casefold().strip(" []\t\r\n").rstrip(".!").split())
+    return re.sub(r"^(yes|okay)[,.]+\s*", r"\1 ", spoken)
+
+
+def closure_command(text: str) -> str | None:
+    spoken = normalized_command(text)
+    if CLOSE_REQUEST.fullmatch(spoken):
+        return "close"
+    if CLOSE_APPROVAL.fullmatch(spoken):
+        return "close_confirm"
+    if spoken in {"cancel close", "cancel encounter closure"}:
+        return "cancel_close"
+    return None
 
 
 @dataclass(frozen=True)
@@ -86,19 +104,27 @@ class Controller:
         text = text.strip()
         if not text or len(text) > 620:
             return Outcome(Reply("Please repeat a shorter statement."), valid=False)
-        prompt, entries = self.context(text)
-        progress("Understanding · microphone buffering")
-        try:
-            generated = self.provider.propose(prompt)
-        except (RuntimeError, OSError):
-            return Outcome(Reply("Local interpretation is unavailable. Check diagnostics before continuing."), valid=False)
-        try:
-            plan = parse_plan(generated.text)
-            self.validate(plan, text, entries)
-        except ValueError:
-            return Outcome(Reply(CLARIFICATION), generation=generated, valid=False)
+        command = closure_command(text)
+        if command:
+            entries = []
+            generated = None
+            plan = Plan(v=1, a=[SimpleAction(op=command)])
+            interpretation = {"method": "explicit closure command", "schema": 1}
+        else:
+            prompt, entries = self.context(text)
+            progress("Understanding · microphone buffering")
+            try:
+                generated = self.provider.propose(prompt)
+            except (RuntimeError, OSError):
+                return Outcome(Reply("Local interpretation is unavailable. Check diagnostics before continuing."), valid=False)
+            try:
+                plan = parse_plan(generated.text)
+                self.validate(plan, text, entries)
+            except ValueError:
+                return Outcome(Reply(CLARIFICATION), generation=generated, valid=False)
+            interpretation = {"model": MODEL_ID, "backend": generated.backend, "schema": 1}
         progress("Executing validated actions")
-        evidence = {**(source or {}), "interpretation": {"model": MODEL_ID, "backend": generated.backend, "schema": 1}}
+        evidence = {**(source or {}), "interpretation": interpretation}
         outcomes = self.execute(plan, text, entries, evidence)
         active_id = self.workflow.active_id
         if active_id != self.last_scope:
@@ -136,13 +162,14 @@ class Controller:
                 raise ValueError("The utterance does not express a correction.")
             if action.op == "confirm" and not AFFIRM.fullmatch(spoken):
                 raise ValueError("Entry confirmation requires direct approval.")
-            if action.op == "close_confirm" and not CLOSE_APPROVAL.fullmatch(spoken):
+            if action.op == "close_confirm" and not CLOSE_APPROVAL.fullmatch(normalized_command(text)):
                 raise ValueError("Closure requires a separate spoken approval.")
             if action.op == "reject" and not re.search(r"\b(?:reject|discard|wrong|incorrect|remove)\b", spoken):
                 raise ValueError("Rejection requires an explicit request.")
             if action.op == "defer" and not re.search(r"\b(?:later|skip|defer|pending|wait|once|come back)\b", spoken):
                 raise ValueError("Deferral requires an explicit request.")
-            if action.op == "close" and not re.search(r"\b(?:done|finish(?:ed)?|close|end|complete)\b", spoken):
+            if action.op == "close" and (text.endswith("?") or not re.search(
+                    r"\b(?:done|finish(?:ed)?|close|end|complete)\b", spoken)):
                 raise ValueError("Speak an explicit closure request.")
             if action.op in {"sim_on", "sim_off"} and not re.search(r"\b(?:simulator|simulated|synthetic|simulation)\b", spoken):
                 raise ValueError("Explicitly identify the synthetic monitor.")

@@ -10,11 +10,13 @@ Launch the desktop with `Run SecVerse.bat`. Wait for **Offline ready**. The defa
 | Verify | “Yes, that’s correct.” | The delivered replacement is confirmed. |
 | Retrieve | “What findings have we confirmed?” | The answer comes from the current encounter. |
 | Handover | “Prepare the handover.” | **Handover** previews the generated report and its supplement when available. |
-| Close | “Finish the encounter.” After the closure prompt say “Yes, close the encounter.” | The encounter closes only after the separate approval. |
+| Close | “Finish the encounter.” After the closure prompt finishes playing, say “Confirm close.” | SecVerse closes the encounter and generates the handover. |
 
 If transcription is unclear, wait for listening and repeat the specific detail. Use **Clinical timeline** to inspect the original ASR transcript and correction history. Open **Vitals** to connect the simulated monitor or view documented readings. Corrections and separate observations work best as separate turns.
 
 SecVerse sets the encounter start from the spoken opening request. When you document a current observation or action, **Clinical time** defaults to the moment SecVerse first detected your speech. The app labels this as narration time and uses the computer’s local time. The handover uses UTC. A stated event time takes precedence, and unresolved historical times stay unresolved.
+
+To correct an entry by hand, select it in **Clinical timeline**, click **Edit entry**, and review the corrected statement and clinical time before saving. For an earlier encounter, select it in **Encounter history** and click **Open clinical entries**. SecVerse stores each correction as a revision with its original evidence. Drafts remain available for voice confirmation, and a new handover includes the saved edit.
 
 Run the software replay from the repository root. It sends speech through the local models and uses the same explicit control as the desktop simulator button to add synthetic measurements. Use a fresh output directory for a new run.
 

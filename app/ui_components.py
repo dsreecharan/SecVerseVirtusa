@@ -28,7 +28,7 @@ ICON_ROOT = Path(__file__).resolve().parents[1] / "assets" / "ui" / "lucide"
 
 def stylesheet(theme: dict) -> str:
     return Template("""
-    QMainWindow, QWidget#Workspace { background: $window; }
+    QMainWindow, QWidget#Workspace, QDialog#EntryEditor { background: $window; }
     QWidget { color: $ink; font-family: 'Segoe UI'; font-size: 14px; }
     QFrame#Sidebar { background: $rail; border-right: 1px solid $border; }
     QFrame#TopBar { border-bottom: 1px solid $border; }

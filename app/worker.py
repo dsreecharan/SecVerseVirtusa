@@ -35,6 +35,9 @@ class Worker(QThread):
     print_report = Signal(str)
     diagnostics = Signal(dict)
     history = Signal(dict, list, object)
+    manual_preview = Signal(object)
+    manual_saved = Signal(dict, str)
+    manual_error = Signal(object, str)
     playback_timing = Signal(float)
 
     def __init__(self, settings: Settings, listen: bool, demonstration: bool = False):
@@ -138,6 +141,22 @@ class Worker(QThread):
             elif operation == "history":
                 self.history.emit(self.service.store.get(value), self.service.store.audit(value),
                                   self.service.report_path(value))
+            elif operation == "preview_edit":
+                self.manual_preview.emit(self.service.encounters.prepare_manual_edit(value))
+                return
+            elif operation == "save_edit":
+                workflow = self.service.encounters
+                edited, replacement_id = workflow.save_manual_edit(value)
+                if edited["id"] == workflow.active_id and self.pending_review:
+                    entry_ids = {identifier for identifier, _ in value.lineage}
+                    if self.pending_review[0] in entry_ids | {edited["id"]}:
+                        self.pending_voice = ""
+                        self.pending_review = None
+                        self.pending_speech_end = None
+                        self.coalesced_voice = False
+                self.publish()
+                self.manual_saved.emit(edited, replacement_id)
+                return
             elif operation == "export":
                 self.report.emit(self.service.export(value))
             elif operation == "simulator" and self.service.encounters.active_id:
@@ -154,6 +173,9 @@ class Worker(QThread):
                 self.process(Utterance(self.service.piper.sample(value), utc_now()), "synthetic_audio")
             self.publish()
         except Exception as error:
+            if operation in {"preview_edit", "save_edit"}:
+                self.manual_error.emit(value if operation == "preview_edit" else value.edit, str(error))
+                return
             self.problem.emit(f"{type(error).__name__}: {error}")
             if operation == "export":
                 self.export_failed.emit(str(error))

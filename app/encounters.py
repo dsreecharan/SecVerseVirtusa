@@ -16,6 +16,8 @@ from app.storage import Store, utc_now
 
 PENDING = {"pending", "deferred"}
 AUDIO_SOURCES = {"microphone", "synthetic_audio", "recorded_human"}
+CLINICAL_CLOCK_FIELDS = ("clinical_time", "time_source", "time_expression", "clinical_day_offset",
+                         "relative_minutes", "related_event_id")
 ALIASES = {
     "start": {"start a new encounter", "start new encounter", "start encounter", "start patient documentation",
               "begin encounter", "begin patient documentation", "start a patient record", "begin documentation"},
@@ -56,6 +58,21 @@ class Reply:
     text: str
     operation: str | None = None
     review_target: tuple[str, int] | None = None
+
+
+@dataclass(frozen=True)
+class ManualEdit:
+    encounter_id: str
+    entry_id: str
+    text: str
+    clock: str = ""
+
+
+@dataclass(frozen=True)
+class ManualPreview:
+    edit: ManualEdit
+    entry: dict
+    lineage: tuple[tuple[str, str], ...]
 
 
 def parse_intent(text: str) -> str | None:
@@ -278,6 +295,127 @@ class Encounters:
                 return Reply(self.medication_prompt(entry), review_target=self.target(entry))
             return Reply(describe(entry) + " Say confirm or correct the entry.", review_target=self.target(entry))
         return Reply(f"{len(entries)} draft entries captured. Say read back pending entries to review them.")
+
+    @staticmethod
+    def manual_lineage(current: dict, entry_id: str) -> tuple[dict, list[dict]]:
+        entries = {}
+        roots = {}
+        for entry in current["events"]:
+            if entry["kind"] == "device":
+                continue
+            identifier = entry["id"]
+            parent = entry.get("replaces_draft") or entry.get("supersedes")
+            entries[identifier] = entry
+            roots[identifier] = roots.get(parent, identifier)
+        selected = entries.get(entry_id)
+        if selected is None:
+            raise ValueError("Select a clinical entry to edit.")
+        family = [entry for identifier, entry in entries.items() if roots[identifier] == roots[entry_id]]
+        return selected, family
+
+    def prepare_manual_edit(self, edit: ManualEdit) -> ManualPreview:
+        return self._prepare_manual_edit(self.store.get(edit.encounter_id), edit)
+
+    @staticmethod
+    def _prepare_manual_edit(current: dict, edit: ManualEdit) -> ManualPreview:
+        selected, family = Encounters.manual_lineage(current, edit.entry_id)
+        text = edit.text.strip()
+        clock = edit.clock.strip()
+        if not text or len(text) > 1000:
+            raise ValueError("Enter a corrected statement of 1 to 1,000 characters.")
+        if clock and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
+            raise ValueError("Enter the clinical time as HH:MM, such as 14:30.")
+        live = usable(family)
+        latest = live[-1] if live else family[-1]
+        if text == latest["text"].strip() and (not clock or (
+                clock == latest.get("clinical_time") and latest.get("time_source") == "stated_clock")):
+            raise ValueError("Change the statement or clinical time before reviewing.")
+        if text == selected["text"].strip():
+            entry = deepcopy(selected)
+            for key in ("span", "clause_span", "assertion_span"):
+                entry[key] = [0, len(text)]
+            entry["relationships"] = [link for link in selected.get("relationships", ())
+                                      if link["type"] not in {"corrects", "supersedes"}
+                                      and (not clock or link["type"] not in {"temporally_follows", "temporally_precedes"})]
+        else:
+            entries = extract_events(text, [])
+            if len(entries) != 1:
+                raise ValueError("Enter the complete wording for one clinical entry.")
+            entry = entries[0]
+
+        # Keep the documented event time for wording-only edits.
+        if clock:
+            for key in CLINICAL_CLOCK_FIELDS:
+                entry.pop(key, None)
+            entry.update(clinical_time=clock, time_source="stated_clock")
+        elif text == selected["text"].strip() or entry["time_source"] == "unknown":
+            for key in CLINICAL_CLOCK_FIELDS:
+                entry.pop(key, None)
+                if key in latest:
+                    entry[key] = latest[key]
+            capture_time = utterance_capture_times(current).get(latest.get("utterance_id"))
+            if clinical_time := narration_clinical_time(latest, capture_time):
+                entry.update(clinical_time=clinical_time, time_source="narration")
+        verified = any(item["verification"] == "confirmed" for item in live)
+        entry["verification"] = "confirmed" if verified and not entry["unresolved"] else "pending"
+        return ManualPreview(edit, entry, tuple((item["id"], item["verification"]) for item in family))
+
+    def save_manual_edit(self, preview: ManualPreview) -> tuple[dict, str]:
+        edit = preview.edit
+        current = self.store.get(edit.encounter_id)
+        fresh = self._prepare_manual_edit(current, edit)
+        if fresh.lineage != preview.lineage:
+            raise ValueError("This entry changed. Close the editor and select the latest version.")
+        selected, family = self.manual_lineage(current, edit.entry_id)
+        live = usable(family)
+        latest = live[-1] if live else family[-1]
+        confirmed = next((item for item in reversed(live) if item["verification"] == "confirmed"), None)
+        replacement = fresh.entry
+        timestamp = utc_now()
+        verified = replacement["verification"] == "confirmed"
+        superseded = [item for item in live if verified or item["verification"] != "confirmed"]
+        for item in superseded:
+            item.update(verification="superseded", corrected_at=timestamp)
+        source = {"source": "manual_edit"}
+        if edit.clock.strip():
+            source["clinical_time_override"] = edit.clock.strip()
+        source_id = self.add_utterance(current, edit.text.strip(), source)
+        for key in ("supersedes", "replaces_draft"):
+            replacement.pop(key, None)
+        replacement.update(id=str(uuid4()), version=max(item["version"] for item in family) + 1,
+                           created_at=timestamp, confirmed_at=timestamp if verified else None,
+                           corrected_at=None, utterance_id=source_id, replaces_draft=latest["id"],
+                           extraction_method="manual correction", entities=[])
+        relate(replacement, "corrects", selected)
+        if confirmed:
+            replacement["supersedes"] = confirmed["id"]
+            if verified:
+                relate(replacement, "supersedes", confirmed)
+        current["events"].append(replacement)
+        affected = {item["id"] for item in family}
+        if current["status"] != "closed":
+            if not verified:
+                current["focus"] = replacement["id"]
+            elif current.get("focus") in affected:
+                current["focus"] = next((item["id"] for item in current["events"]
+                                         if item["verification"] == "pending"), None)
+            if current.get("correction_target") in affected:
+                current["correction_target"] = None
+            current.update(close_requested=False)
+        if any(item["fields"].get("category") == "demographics" for item in [*family, replacement]):
+            for key in ("name", "age", "provisional_identifier"):
+                current["patient"].pop(key, None)
+                for item in current["events"]:
+                    if item["verification"] == "confirmed" and item["fields"].get("category") == "demographics":
+                        if key in item["fields"]:
+                            current["patient"][key] = item["fields"][key]
+        updated = self.store.save(current, "entry_manually_edited", {
+            "original_id": selected["id"], "replacement": replacement,
+            "superseded_entry_ids": [item["id"] for item in superseded],
+        })
+        if updated["id"] == self.active_id:
+            self.mark_readback_delivered(None)
+        return updated, replacement["id"]
 
     def review(self, current: dict, intent: str, source: dict | None = None) -> Reply:
         pending = sorted((event for event in current["events"] if event["verification"] in PENDING),

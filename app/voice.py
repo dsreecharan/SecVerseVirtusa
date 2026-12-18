@@ -74,8 +74,9 @@ class VoiceService:
 
     def report_path(self, encounter_id: str) -> Path | None:
         audit = self.store.audit(encounter_id)
-        last = next((item for item in reversed(audit) if item["action"] == "report_exported"), None)
-        if last:
+        last = next((item for item in reversed(audit)
+                     if item["action"] in {"report_exported", "entry_manually_edited"}), None)
+        if last and last["action"] == "report_exported":
             path = self.settings.data / "exports" / last["details"]["report_id"] / "handover.pdf"
             if not path.parent.is_dir():
                 return None
