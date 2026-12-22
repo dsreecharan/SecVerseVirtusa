@@ -17,13 +17,17 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
-from app.encounters import PENDING, describe, narration_clinical_time, utterance_capture_times
+from app.encounters import (PENDING, completed_interventions, describe, medication_details,
+                            narration_clinical_time, utterance_capture_times)
 from app.storage import Store, utc_now
 
 NAVY = colors.HexColor("#102132")
 TEAL = colors.HexColor("#147B72")
 GRAY = colors.HexColor("#576476")
 AMBER = colors.HexColor("#904712")
+INTERVENTION_BAND = colors.HexColor("#E1F2EF")
+REVIEW_BAND = colors.HexColor("#FFF1D9")
+INTERVENTION_HEADINGS = {"medication": "Medications administered", "procedure": "Procedures performed"}
 
 
 @dataclass(frozen=True)
@@ -34,12 +38,16 @@ class Export:
     encounter_id: str | None = None
 
 
+def requires_review(event: dict) -> bool:
+    return event["verification"] in PENDING or (
+        event["verification"] == "confirmed"
+        and (event["assertion"] in {"uncertain", "unknown"} or bool(event["unresolved"]))
+    )
+
+
 def report_status(record: dict) -> str:
     verified = any(event["verification"] == "confirmed" for event in record["events"])
-    pending = any(event["verification"] in PENDING
-                  or (event["verification"] == "confirmed" and (event["assertion"] in {"uncertain", "unknown"}
-                                                                  or event["unresolved"]))
-                  for event in record["events"])
+    pending = any(requires_review(event) for event in record["events"])
     return "REVIEWED" if record["status"] == "closed" and verified and not pending else "DRAFT / UNRESOLVED"
 
 
@@ -64,6 +72,20 @@ def event_line(event: dict, captured_at: str | None = None) -> str:
         reading = f"{value} {event['fields']['unit']}" if value is not None else "unavailable, poor signal"
         return f"{time} | SIMULATED | {event['label']} {reading}"
     return f"{time} | {event['verification'].upper()} | {describe(event)}"
+
+
+def intervention_markup(event: dict, captured_at: str | None = None) -> str:
+    label = event["label"]
+    label = f"<b>{escape(label[:1].upper() + label[1:])}</b>"
+    if event["kind"] == "medication":
+        if details := medication_details(event, compact=True):
+            label += " — <b>" + escape(", ".join(details)) + "</b>"
+    else:
+        site = " ".join(event["fields"].get(key, "") for key in ("laterality", "site")).strip()
+        if site:
+            label += " — " + escape(site)
+    clock = clinical_clock(event, captured_at)
+    return label if clock == "Time unknown" else f'{label}  |  <font color="#576476">{escape(clock)}</font>'
 
 
 def vital_value(event: dict, captured_at: str | None = None) -> str:
@@ -100,30 +122,40 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     normal = ParagraphStyle("Handover", fontName="Helvetica", fontSize=10, leading=14, textColor=NAVY,
                             splitLongWords=True)
     small = ParagraphStyle("Meta", parent=normal, fontSize=9, leading=12, textColor=GRAY)
+    featured = ParagraphStyle("Intervention", parent=normal, leftIndent=9)
     y = height - 130
     overflow = False
 
-    def write(text, style=normal):
+    def write_paragraph(paragraph, minimum_y=78):
         nonlocal y, overflow
-        paragraph = Paragraph(escape(text), style)
         _, used = paragraph.wrap(usable, height)
-        if y - used < 78:
+        if y - used < minimum_y:
             overflow = True
             return False
         paragraph.drawOn(page, margin, y - used)
         y -= used + 5
         return True
 
-    def heading(label):
+    def write(text, style=normal):
+        return write_paragraph(Paragraph(escape(text), style))
+
+    def heading(label, *, band=None, color=TEAL):
         nonlocal y, overflow
         if y < 117:
             overflow = True
             return False
         y -= 12
-        page.setFillColor(TEAL)
+        offset = 0
+        if band:
+            offset = 9
+            page.setFillColor(band)
+            page.rect(margin, y - 6, usable, 20, stroke=0, fill=1)
+            page.setFillColor(color)
+            page.rect(margin, y - 6, 3, 20, stroke=0, fill=1)
+        page.setFillColor(color)
         page.setFont("Helvetica-Bold", 10)
-        page.drawString(margin, y, label.upper())
-        y -= 8
+        page.drawString(margin + offset, y, label.upper())
+        y -= 12 if band else 8
         return True
 
     patient = record["patient"]
@@ -141,9 +173,29 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     write(f"Documentation opened {record['started_at']}  /  Closed {closed}", small)
 
     capture_times = utterance_capture_times(record)
-    events = [event for event in record["events"] if event["verification"] not in {"rejected", "superseded"}]
+    events = [event for event in record["events"] if event["verification"] not in {"rejected", "superseded", "deleted"}]
     pending = [event for event in events if event["verification"] in PENDING]
     confirmed = [event for event in events if event["verification"] == "confirmed"]
+    interventions = completed_interventions(confirmed)
+    # Give each list space on the one-page handover. The supplement repeats both lists in full.
+    for kind, title in INTERVENTION_HEADINGS.items():
+        rows = sorted(interventions[kind], key=timeline_order)
+        if not heading(title, band=INTERVENTION_BAND):
+            break
+        if not rows:
+            write("None confirmed.", small)
+            continue
+        floor = max(97, y - 102)
+        for index, event in enumerate(rows):
+            line = intervention_markup(event, capture_times.get(event.get("utterance_id")))
+            if not write_paragraph(Paragraph("•  " + line, featured), floor):
+                write(f"{len(rows) - index} more listed in the detailed supplement.", small)
+                break
+    review_interventions = [event for event in events if event["kind"] in INTERVENTION_HEADINGS and requires_review(event)]
+    if review_interventions and heading("Interventions to verify", band=REVIEW_BAND, color=AMBER):
+        count = len(review_interventions)
+        review_label = "1 entry remains" if count == 1 else f"{count} entries remain"
+        write(f"{review_label} under review. See the encounter timeline for details.", featured)
     device = [event for event in events if event["kind"] == "device"]
     observations = [event for event in confirmed if event["kind"] in {"finding", "observation"}
                     and not event["fields"].get("category") and event["assertion"] != "historical"]
@@ -177,17 +229,10 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     unresolved = Counter(field.replace("_", " ") for event in pending for field in event["unresolved"])
     if unresolved:
         write("Missing fields  " + ", ".join(f"{field} ({count})" for field, count in sorted(unresolved.items())))
-    interventions = [item for item in confirmed if item["kind"] in {"procedure", "medication"}
-                     and item["assertion"] != "historical"]
-    intervention_summary = sorted(interventions, key=timeline_order)[:4]
     reassessments = [item for item in confirmed if any(
         rel["type"] in {"reassesses", "reportedly_associated_with"} for rel in item.get("relationships", []))]
     reactions = [item for item in events if item["fields"].get("category") == "reaction"]
     course = reassessments[-1:] + reactions[-2:]
-    if interventions and heading("Documented medications and procedures"):
-        for event in intervention_summary:
-            write(event_line(event, capture_times.get(event.get("utterance_id"))), small)
-        overflow |= len(interventions) > 4
     if course and heading("Changes and reported concerns"):
         for event in course:
             write(event_line(event, capture_times.get(event.get("utterance_id"))), small)
@@ -211,22 +256,19 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
                     reading += "  /  Most recent sample unavailable"
                 if not write(f"{source}  |  {measurement}  |  {reading}", small):
                     overflow = True
-    show_timeline = heading("Encounter timeline")
-    shown = 0
-    if show_timeline:
-        already_listed = {item["id"] for item in intervention_summary + course}
-        for event in sorted(events, key=timeline_order):
-            if event["kind"] == "device" or event["id"] in already_listed:
-                continue
-            if event["verification"] == "confirmed" and event["fields"].get("category") in {
-                "demographics", "incident", "history", "allergies", "pickup"
-            }:
-                continue
+    already_listed = {item["id"] for group in interventions.values() for item in group}
+    already_listed.update(item["id"] for item in course)
+    timeline = [
+        event for event in sorted(events, key=timeline_order)
+        if event["kind"] != "device" and event["id"] not in already_listed
+        and not (event["verification"] == "confirmed" and event["fields"].get("category") in {
+            "demographics", "incident", "history", "allergies", "pickup"
+        })
+    ]
+    if timeline and heading("Encounter timeline"):
+        for event in timeline:
             if not write(event_line(event, capture_times.get(event.get("utterance_id")))):
                 break
-            shown += 1
-    if shown == 0 and not overflow:
-        write("No dictated entries.")
     if len(device) > 2:
         overflow = True
     if overflow:
@@ -257,7 +299,20 @@ def supplement_pdf(path: Path, record: dict) -> None:
     content = [Paragraph("Detailed encounter record", header),
                Paragraph(escape(f"Synthetic patient {record['patient']['id']}"), style), Spacer(1, 12)]
     capture_times = utterance_capture_times(record)
+    group_title = ParagraphStyle("InterventionGroup", parent=style, fontName="Helvetica-Bold",
+                                 textColor=TEAL, spaceBefore=8, spaceAfter=5, keepWithNext=True)
+    groups = completed_interventions(record["events"])
+    for kind, title in INTERVENTION_HEADINGS.items():
+        content.append(Paragraph(title, group_title))
+        if not groups[kind]:
+            content.append(Paragraph("None confirmed.", style))
+        for event in sorted(groups[kind], key=timeline_order):
+            line = intervention_markup(event, capture_times.get(event.get("utterance_id")))
+            content.append(Paragraph("•  " + line, style))
+    content.append(Paragraph("Full encounter timeline", group_title))
     for event in record["events"]:
+        if event["verification"] == "deleted":
+            continue
         captured_at = capture_times.get(event.get("utterance_id"))
         content.append(Paragraph(escape(event_line(event, captured_at)), style))
         if event["kind"] != "device" and event["kind"] != "observation":
@@ -365,8 +420,9 @@ def generate(store: Store, encounter_id: str, directory: Path) -> Export:
     generated_at, status = utc_now(), report_status(record)
     directory.mkdir(parents=True, exist_ok=True)
     final = directory / report_id
+    exported_record = {**record, "events": [event for event in record["events"] if event["verification"] != "deleted"]}
     payload = {"schema_version": "1.0", "export_id": report_id, "generated_at": generated_at,
-               "report_status": status, "encounter": record, "audit": audit}
+               "report_status": status, "encounter": exported_record, "audit": audit}
     with TemporaryDirectory(prefix="export-", dir=directory) as temporary:
         staging = Path(temporary) / "handover"
         staging.mkdir()

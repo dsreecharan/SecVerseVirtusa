@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import string
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
@@ -62,6 +63,20 @@ def identity(name: str) -> dict:
               else "RxNorm ingredient" if key in ingredient_names() else "unresolved model span")
     return {"original": name, "candidate": concept if method != "unresolved model span" else None,
             "method": method}
+
+
+def spelling_suggestion(name: str) -> str | None:
+    """Return a unique one-edit spelling for review, without accepting the match."""
+    word = name.casefold()
+    if not re.fullmatch(r"[a-z]{6,30}", word) or word in ingredient_names():
+        return None
+    splits = [(word[:index], word[index:]) for index in range(len(word) + 1)]
+    edits = {left + right[1:] for left, right in splits if right}
+    edits.update(left + right[1] + right[0] + right[2:] for left, right in splits if len(right) >= 2)
+    edits.update(left + letter + right for left, right in splits for letter in string.ascii_lowercase)
+    edits.update(left + letter + right[1:] for left, right in splits if right for letter in string.ascii_lowercase)
+    matches = (edits & ingredient_names()) - CONTEXTUAL_TERMS
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def terminology_spans(text: str):

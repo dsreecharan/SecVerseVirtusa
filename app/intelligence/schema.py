@@ -18,7 +18,7 @@ class ActionModel(BaseModel):
 
 
 class SimpleAction(ActionModel):
-    op: Literal["start", "resume", "confirm", "defer", "reject", "summary", "handover", "sim_on",
+    op: Literal["start", "resume", "confirm", "confirm_all", "defer", "reject", "summary", "handover", "sim_on",
                 "sim_off", "close", "close_confirm", "cancel_close", "pause", "ask", "greet"]
 
 

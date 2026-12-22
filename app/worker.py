@@ -14,6 +14,7 @@ from PySide6.QtCore import QThread, Signal
 from app.audio.capture import Capture, Segmenter, Utterance
 from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import machine
+from app.encounters import ReviewTarget
 from app.settings import Settings
 from app.simulator import measurements
 from app.voice import VoiceService
@@ -27,6 +28,7 @@ class Worker(QThread):
     output_level = Signal(int)
     wake_detected = Signal()
     snapshot = Signal(object)
+    simulator_preview = Signal(object)
     records = Signal(list)
     transcript = Signal(dict)
     response = Signal(str)
@@ -37,6 +39,7 @@ class Worker(QThread):
     history = Signal(dict, list, object)
     manual_preview = Signal(object)
     manual_saved = Signal(dict, str)
+    entry_deleted = Signal(dict)
     manual_error = Signal(object, str)
     playback_timing = Signal(float)
 
@@ -53,6 +56,7 @@ class Worker(QThread):
         self.measure_at = 0.0
         self.measure_step = 0
         self.measure_key = None
+        self.preview_samples = None
         self.last_problem = ""
         self.print_in_progress = False
         self.pending_voice = ""
@@ -104,6 +108,8 @@ class Worker(QThread):
 
     def publish(self) -> None:
         self.current = self.service.encounters.current()
+        if self.service.encounters.active_id and self.preview_samples is not None:
+            self.set_simulator_preview(False)
         self.snapshot.emit(self.current)
         self.records.emit(self.service.store.records())
 
@@ -147,21 +153,27 @@ class Worker(QThread):
             elif operation == "save_edit":
                 workflow = self.service.encounters
                 edited, replacement_id = workflow.save_manual_edit(value)
-                if edited["id"] == workflow.active_id and self.pending_review:
-                    entry_ids = {identifier for identifier, _ in value.lineage}
-                    if self.pending_review[0] in entry_ids | {edited["id"]}:
-                        self.pending_voice = ""
-                        self.pending_review = None
-                        self.pending_speech_end = None
-                        self.coalesced_voice = False
+                self.discard_stale_readback(edited["id"], {identifier for identifier, _ in value.lineage})
                 self.publish()
                 self.manual_saved.emit(edited, replacement_id)
                 return
+            elif operation == "delete_entry":
+                encounter_id, entry_id = value
+                updated = self.service.encounters.delete_entry(encounter_id, entry_id)
+                self.discard_stale_readback(encounter_id, {entry_id})
+                self.publish()
+                self.entry_deleted.emit(updated)
+                return
             elif operation == "export":
                 self.report.emit(self.service.export(value))
-            elif operation == "simulator" and self.service.encounters.active_id:
+            elif operation == "simulator":
                 workflow = self.service.encounters
-                workflow.change_state(workflow.active(), "connect" if value else "disconnect")
+                encounter_id, enabled = value
+                if encounter_id == workflow.active_id:
+                    if current := workflow.active():
+                        workflow.change_state(current, "connect" if enabled else "disconnect")
+                    else:
+                        self.set_simulator_preview(enabled)
             elif operation == "print_result":
                 self.print_in_progress = False
                 if self.capture:
@@ -180,7 +192,31 @@ class Worker(QThread):
             if operation == "export":
                 self.export_failed.emit(str(error))
 
+    def discard_stale_readback(self, encounter_id: str, entry_ids: set[str]) -> None:
+        if (encounter_id == self.service.encounters.active_id and self.pending_review
+                and self.pending_review[0] in entry_ids | {encounter_id}):
+            self.pending_voice = ""
+            self.pending_review = None
+            self.pending_speech_end = None
+            self.coalesced_voice = False
+
+    def set_simulator_preview(self, enabled: bool) -> None:
+        self.preview_samples = [] if enabled else None
+        self.measure_at = 0.0
+        self.measure_step = 0
+        self.measure_key = None
+        self.simulator_preview.emit(self.preview_samples)
+
     def simulate(self) -> None:
+        if self.preview_samples is not None:
+            now = monotonic()
+            if now >= self.measure_at:
+                self.preview_samples = (self.preview_samples + measurements(
+                    self.measure_step, self.settings.simulator_scenario))[-120:]
+                self.measure_step += 1
+                self.measure_at = now + self.settings.simulator_interval_seconds
+                self.simulator_preview.emit(self.preview_samples)
+            return
         if not self.current or not self.current["simulator_connected"] or self.current["status"] != "active":
             self.measure_at = 0.0
             self.measure_key = None
@@ -333,7 +369,7 @@ class Worker(QThread):
             elif not self.listen:
                 self.state.emit("Microphone off")
 
-    def speak(self, text: str, play: bool = True, review_target: tuple[str, int] | None = None) -> None:
+    def speak(self, text: str, play: bool = True, review_target: ReviewTarget | None = None) -> None:
         self.response.emit(text)
         if text and play:
             self.coalesced_voice = self.coalesced_voice or bool(self.pending_voice)

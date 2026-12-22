@@ -8,11 +8,12 @@ from dataclasses import dataclass, field
 from app.clinical.context import usable
 from app.clinical.events import extract_events, points
 from app.clinical.models import Entity
-from app.encounters import Encounters, Reply, describe
+from app.encounters import ALIASES, AUDIO_SOURCES, MEDICATION_NAME_COMMAND, Encounters, Reply, describe
 from app.intelligence.provider import Generation, IntelligenceProvider, MODEL_ID
-from app.intelligence.schema import Action, Plan, RecordAction, SimpleAction, parse_plan
+from app.intelligence.schema import Action, Plan, QueryAction, RecordAction, ReferenceAction, SimpleAction, parse_plan
 
-REVIEW = {"confirm", "reject", "defer", "close_confirm"}
+REVIEW = {"confirm", "confirm_all", "reject", "defer", "close_confirm"}
+BATCH_APPROVALS = {"confirm all entries", "confirm all pending entries", "confirm all"}
 AFFIRM = re.compile(
     r"(?:yes(?:,? (?:please )?(?:that(?:'?s| is) correct|confirm(?: (?:it|that entry|the entry))?))?"
     r"|confirm(?: (?:it|that|that entry|this entry|the entry|entry))?|(?:that(?:'?s| is) )?correct|that'?s right)", re.I,
@@ -32,7 +33,7 @@ HANDOVER_INTENT = re.compile(r"\b(?:handover|report|get (?:everything|it|the (?:
 CORRECT_INTENT = re.compile(r"\b(?:actually|correct\w*|instead|meant|it was|the (?:dose|route|time)|"
                             r"right one|left one)\b", re.I)
 ADMIN_ONLY = re.compile(
-    r"\b(?:verify that|confirm that|leave .*pending|read back|"
+    r"\b(?:verify that|confirm that|confirm all|leave .*pending|read back|"
     r"(?:start|open|begin|create|want)\b.*\b(?:record|documentation|encounter|chart|case)|"
     r"new (?:patient chart|case|encounter|record)|close the encounter|the (?:right|left) one|"
     r"get the (?:handver|handover|report) ready|i(?:'m| am) busy)\b", re.I,
@@ -42,11 +43,29 @@ MEASUREMENTS = {"blood_pressure": "Blood Pressure", "heart_rate": "Heart Rate", 
                 "respiration": "Respiratory Rate", "temperature": "Temperature", "glucose": "Blood Glucose",
                 "pain_score": "Pain Score"}
 KINDS = {"findings": "finding", "medication": "medication", "procedures": "procedure", "vitals": "vital"}
-CLARIFICATION = "Please repeat what you’d like me to document or do."
+VOICE_COMMANDS = {
+    form: op
+    for intent, op in (
+        ("start", "start"), ("pause", "pause"), ("resume", "resume"),
+        ("read", "read"), ("reject", "reject"), ("defer", "defer"),
+        ("connect", "sim_on"), ("disconnect", "sim_off"), ("report", "handover"),
+    )
+    for form in ALIASES[intent]
+}
+VOICE_COMMANDS.update({
+    "open a fresh patient chart": "start",
+    "open a fresh patient record": "start",
+    "start the patient record": "start",
+    "give me a patient summary": "summary",
+    "summarize the patient": "summary",
+    "prepare the handover": "handover",
+    "prepare the handver": "handover",
+})
+DICTATION = re.compile(r"^(?:please\s+)?(?:document|record)\s+that\s+(.{1,190})$", re.I)
 
 
 def normalized_command(text: str) -> str:
-    spoken = " ".join(text.casefold().strip(" []\t\r\n").rstrip(".!").split())
+    spoken = " ".join(text.casefold().replace("’", "'").strip(" []\t\r\n").rstrip(".!").split())
     return re.sub(r"^(yes|okay)[,.]+\s*", r"\1 ", spoken)
 
 
@@ -58,6 +77,28 @@ def closure_command(text: str) -> str | None:
         return "close_confirm"
     if spoken in {"cancel close", "cancel encounter closure"}:
         return "cancel_close"
+    return None
+
+
+def explicit_audio_action(text: str) -> Action | None:
+    spoken = normalized_command(text).removeprefix("please ").removesuffix(" please")
+    if spoken.rstrip("?") == "what findings have we confirmed":
+        return QueryAction(op="query", topic="findings")
+    # MedASR has emitted this duplicated syllable in actual confirmation replays.
+    recognized = re.sub(r"^cononfirm\b", "confirm", spoken)
+    if recognized in BATCH_APPROVALS:
+        return SimpleAction(op="confirm_all")
+    command = closure_command(recognized) or VOICE_COMMANDS.get(recognized)
+    if command:
+        return SimpleAction(op=command)
+    if AFFIRM.fullmatch(spoken) or spoken in {"confirmed", "cononfirm", "cononfirm that entry", "cononfirm the entry"}:
+        return SimpleAction(op="confirm")
+    if (medication := MEDICATION_NAME_COMMAND.fullmatch(text)) and (
+        medication["correction"] or medication["name_field"]
+    ):
+        return ReferenceAction(op="correct")
+    if not spoken.endswith("?") and (dictation := DICTATION.fullmatch(text)):
+        return RecordAction(op="record", quote=dictation[1])
     return None
 
 
@@ -105,11 +146,13 @@ class Controller:
         if not text or len(text) > 620:
             return Outcome(Reply("Please repeat a shorter statement."), valid=False)
         command = closure_command(text)
-        if command:
+        is_audio = (source or {}).get("source") in AUDIO_SOURCES
+        action = SimpleAction(op=command) if command else explicit_audio_action(text) if is_audio else None
+        if action:
             entries = []
             generated = None
-            plan = Plan(v=1, a=[SimpleAction(op=command)])
-            interpretation = {"method": "explicit closure command", "schema": 1}
+            plan = Plan(v=1, a=[action])
+            interpretation = {"method": "explicit closure command" if command else "explicit voice command", "schema": 1}
         else:
             prompt, entries = self.context(text)
             progress("Understanding · microphone buffering")
@@ -121,7 +164,7 @@ class Controller:
                 plan = parse_plan(generated.text)
                 self.validate(plan, text, entries)
             except ValueError:
-                return Outcome(Reply(CLARIFICATION), generation=generated, valid=False)
+                return Outcome(self.clarification(self.workflow.active()), generation=generated, valid=False)
             interpretation = {"model": MODEL_ID, "backend": generated.backend, "schema": 1}
         progress("Executing validated actions")
         evidence = {**(source or {}), "interpretation": interpretation}
@@ -134,6 +177,18 @@ class Controller:
             self.recent.append({"turn": text[:145], "actions": list(outcomes.handled),
                                 "reply": outcomes.reply.text[:125]})
         return Outcome(outcomes.reply, outcomes.proposed, outcomes.handled, generated, outcomes.valid)
+
+    @staticmethod
+    def clarification(current: dict | None) -> Reply:
+        if not current:
+            return Reply("Say Start a new encounter to begin.")
+        if current["close_requested"]:
+            return Reply("Say Confirm close or Cancel close.")
+        if current["status"] == "paused":
+            return Reply("Say Resume documentation to continue.")
+        if current.get("focus"):
+            return Reply("Say Read back pending entries to hear the draft again.")
+        return Reply("I couldn’t identify the action. Say Document that, followed by one observation.")
 
     @staticmethod
     def validate(plan: Plan, text: str, entries: list[dict]) -> None:
@@ -160,8 +215,10 @@ class Controller:
                 raise ValueError("The utterance does not express a handover request.")
             if action.op == "correct" and not CORRECT_INTENT.search(spoken):
                 raise ValueError("The utterance does not express a correction.")
-            if action.op == "confirm" and not AFFIRM.fullmatch(spoken):
+            if action.op == "confirm" and (text.endswith("?") or not AFFIRM.fullmatch(spoken)):
                 raise ValueError("Entry confirmation requires direct approval.")
+            if action.op == "confirm_all" and normalized_command(text) not in BATCH_APPROVALS:
+                raise ValueError("Batch confirmation requires a direct request to confirm all entries.")
             if action.op == "close_confirm" and not CLOSE_APPROVAL.fullmatch(normalized_command(text)):
                 raise ValueError("Closure requires a separate spoken approval.")
             if action.op == "reject" and not re.search(r"\b(?:reject|discard|wrong|incorrect|remove)\b", spoken):
@@ -236,7 +293,7 @@ class Controller:
               target: str | None, drafts: list[dict]) -> Reply:
         op = action.op
         if op == "ask":
-            return Reply(CLARIFICATION)
+            return self.clarification(current)
         if op == "greet":
             return Reply("I’m listening. How can I help with the patient record?")
         if op == "start":
@@ -245,9 +302,9 @@ class Controller:
             return Reply("There’s no open patient record. Ask me to start one when you’re ready.")
         if current["close_requested"] and op not in {"close_confirm", "cancel_close", "close", "summary", "query"}:
             return Reply("The encounter is awaiting closure. Confirm closure or ask to keep it open.")
-        if current["status"] == "paused" and op in {"record", "correct", "confirm", "reject", "defer"}:
+        if current["status"] == "paused" and op in {"record", "correct", "confirm", "confirm_all", "reject", "defer"}:
             return Reply("Documentation is paused. Ask me to resume when you’re ready.")
-        if op in {"read", "confirm", "reject", "defer"}:
+        if op in {"read", "confirm", "confirm_all", "reject", "defer"}:
             if target:
                 item = next((event for event in usable(current["events"]) if event["id"] == target), None)
                 if not item or item["verification"] not in {"pending", "deferred"}:

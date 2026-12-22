@@ -4,6 +4,7 @@ from contextlib import closing
 from uuid import uuid4
 
 import pytest
+import pypdfium2
 
 from app.clinical.events import extract_events, stated_time
 from app.clinical.models import Entity
@@ -167,6 +168,42 @@ def test_reports_preserve_draft_and_simulation_provenance(workflow, tmp_path):
     bundle = json.loads((result.folder / "fhir-lite.json").read_text(encoding="utf-8"))
     assert bundle["resourceType"] == "Bundle" and bundle["meta"]["tag"][0]["code"] == "fhir-lite"
     assert workflow.store.audit(workflow.last_id)[-1]["action"] == "report_exported"
+
+
+def test_entire_encounter_interventions_are_listed_in_handover_and_summary(workflow, tmp_path):
+    workflow.handle("Start a new encounter")
+    statements = [f"At 14:{minute:02d} ondansetron 4 mg was administered intravenously."
+                  for minute in range(1, 10)]
+    statements.extend(("Oxygen was administered.", "A tourniquet was applied.",
+                       "Aspirin was not given.", "The patient reports left leg pain."))
+    for statement in statements:
+        workflow.handle(statement)
+        assert workflow.handle("Confirm").text.startswith("Entry confirmed.")
+    workflow.handle("A splint was applied.")
+    summary = workflow.handle("Patient summary").text
+    assert summary.count("ondansetron") == 9
+    assert "Medications administered." in summary and "Procedures performed." in summary
+    assert "Oxygen administration" in summary and "Tourniquet application" in summary
+    assert "Splint application" not in summary
+
+    workflow.handle("Close encounter")
+    workflow.handle("Confirm close")
+    export = generate(workflow.store, workflow.last_id, tmp_path / "exports")
+    with closing(pypdfium2.PdfDocument(str(export.folder / "handover.pdf"))) as pdf:
+        assert len(pdf) == 1
+        handover = pdf[0].get_textpage().get_text_bounded()
+    assert "MEDICATIONS ADMINISTERED" in handover
+    assert "Ondansetron — 4 mg, IV" in handover
+    assert "PROCEDURES PERFORMED" in handover
+    assert "Oxygen administration" in handover and "Tourniquet application" in handover
+    assert "INTERVENTIONS TO VERIFY" in handover
+    assert "more listed in the detailed supplement" in handover
+    with closing(pypdfium2.PdfDocument(str(export.folder / "supplement.pdf"))) as pdf:
+        supplement = "\n".join(page.get_textpage().get_text_bounded() for page in pdf)
+    completed = supplement.split("Full encounter timeline", 1)[0]
+    assert completed.count("Ondansetron — 4 mg, IV") == 9
+    assert "14:01" in completed and "14:09" in completed
+    assert "Aspirin" not in completed and "Splint application" not in completed
 
 
 def test_encrypted_payload_and_tampered_audit(workflow):

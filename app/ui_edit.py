@@ -3,7 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout
 
-from app.encounters import ManualEdit, ManualPreview, describe
+from app.encounters import Encounters, ManualEdit, ManualPreview, describe
 from app.reporting import clinical_clock
 from app.ui_components import label
 
@@ -34,6 +34,13 @@ class EntryEditor(QDialog):
         self.statement.setTabChangesFocus(True)
         layout.addWidget(self.statement, 2)
         form = QFormLayout()
+        self.medication_name = QLineEdit()
+        self.medication_name.setMaxLength(80)
+        self.medication_name.setPlaceholderText("Optional, type the correct name")
+        if Encounters.can_correct_medication(entry, typed=True):
+            form.addRow("Corrected medication name", self.medication_name)
+        else:
+            self.medication_name.hide()
         self.clock = QLineEdit()
         self.clock.setMaxLength(5)
         self.clock.setPlaceholderText("Optional, HH:MM")
@@ -63,6 +70,7 @@ class EntryEditor(QDialog):
         layout.addWidget(self.buttons)
         self.statement.textChanged.connect(self.clear_review)
         self.clock.textChanged.connect(self.clear_review)
+        self.medication_name.textChanged.connect(self.clear_review)
         self.save_button.setEnabled(False)
 
     def clear_review(self) -> None:
@@ -76,12 +84,14 @@ class EntryEditor(QDialog):
         self.review_button.setEnabled(not busy)
         self.statement.setReadOnly(busy)
         self.clock.setReadOnly(busy)
+        self.medication_name.setReadOnly(busy)
         self.cancel_button.setEnabled(not self.saving)
         self.save_button.setEnabled(not busy and self.reviewed is not None)
 
     def review(self) -> None:
         self.clear_review()
-        self.request = ManualEdit(self.encounter_id, self.entry_id, self.statement.toPlainText(), self.clock.text())
+        self.request = ManualEdit(self.encounter_id, self.entry_id, self.statement.toPlainText(),
+                                  self.clock.text(), self.medication_name.text())
         self.set_busy(True)
         self.review_requested.emit(self.request)
 

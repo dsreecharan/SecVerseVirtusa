@@ -268,3 +268,152 @@ def test_finish_routing_leaves_ambiguous_speech_to_local_interpretation(system, 
     assert result.generation is not None
     assert model.prompt["utterance"] == speech
     assert not workflow.active()["close_requested"]
+
+
+def test_voice_commands_work_when_local_planner_cannot_interpret_them(system):
+    controller, model, workflow = system
+    model.plan = "unusable output"
+    audio = {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"}
+    assert controller.route("Please open a fresh patient chart.", audio).handled == ("start",)
+    assert controller.route("Pause documentation.", audio).handled == ("pause",)
+    assert controller.route("Resume documentation.", audio).handled == ("resume",)
+    draft = controller.route("Document that the patient reports left shoulder pain.", audio)
+    assert draft.handled == ("record",)
+    assert "shoulder pain" in workflow.active()["events"][0]["label"]
+    assert workflow.active()["events"][0]["verification"] == "pending"
+    assert controller.route("Cononfirm that entry.", audio).handled == ("confirm",)
+    assert workflow.active()["events"][0]["verification"] == "pending"
+    workflow.mark_readback_delivered(draft.reply.review_target)
+    assert controller.route("The responder said to confirm that entry.", audio).valid is False
+    assert workflow.active()["events"][0]["verification"] == "pending"
+    controller.route("Confirm.", audio)
+    assert workflow.active()["events"][0]["verification"] == "confirmed"
+    assert "shoulder pain" in controller.route("Please give me a patient summary.", audio).reply.text
+    assert controller.route("Prepare the handver.", audio).reply.operation == "report"
+    closing = controller.route("Finish the encounter.", audio)
+    assert controller.route("Cononfirm close.", audio).reply.operation is None
+    workflow.mark_readback_delivered(closing.reply.review_target)
+    assert controller.route("Cononfirm close.", audio).reply.operation == "closed"
+
+
+def test_unclear_voice_turn_gives_a_recovery_command_without_creating_an_entry(system):
+    controller, model, workflow = system
+    model.plan = '{"v":1,"a":[{"op":"ask"}]}'
+    audio = {"source": "synthetic_audio"}
+    assert "Start a new encounter" in controller.route("Are you there?", audio).reply.text
+    controller.route("Start a new encounter.", audio)
+    assert "Document that" in controller.route("Maybe later.", audio).reply.text
+    assert not workflow.active()["events"]
+    assert controller.route("Pause documentation?", audio).handled == ("ask",)
+    assert workflow.active()["status"] == "active"
+
+
+def test_confirm_all_uses_completed_readbacks_and_audits_one_batch(system):
+    controller, model, workflow = system
+    audio = {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"}
+    controller.route("Start a new encounter.", audio)
+    first = controller.route("Document that the patient reports left shoulder pain.", audio)
+    workflow.mark_readback_delivered(first.reply.review_target)
+    second = controller.route("Document that there is no chest pain.", audio)
+    workflow.mark_readback_delivered(second.reply.review_target)
+    model.plan = "invalid action"
+
+    result = controller.route("Confirm all entries.", audio)
+
+    assert result.handled == ("confirm_all",)
+    assert result.reply.text == "Confirmed 2 entries."
+    record = workflow.active()
+    assert [entry["verification"] for entry in record["events"]] == ["confirmed", "confirmed"]
+    last = workflow.store.audit(record["id"])[-1]
+    assert last["action"] == "entries_confirmed"
+    assert [entry["id"] for entry in last["details"]["entries"]] == [entry["id"] for entry in record["events"]]
+
+
+def test_batch_readback_requires_fresh_approval_and_leaves_incomplete_entries_pending(system):
+    controller, model, workflow = system
+    audio = {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"}
+    controller.route("Start a new encounter.", audio)
+    controller.route("Document that the patient reports left shoulder pain.", audio)
+    controller.route("Document that there is no chest pain.", audio)
+    controller.route("Document that aspirin was administered by mouth.", audio)
+    model.plan = '{"v":1,"a":[{"op":"confirm_all"}]}'
+
+    assert not controller.route("The responder said to confirm all entries.", audio).valid
+    request = controller.route("Confirm all entries.", audio)
+    assert "2 entries are ready to confirm" in request.reply.text
+    assert [entry["verification"] for entry in workflow.active()["events"]] == ["pending"] * 3
+    workflow.mark_readback_delivered(request.reply.review_target)
+    earlier = {**audio, "captured_at": "2000-01-01T00:00:00+00:00"}
+    assert controller.route("Confirm all entries.", earlier).reply.review_target == request.reply.review_target
+    result = controller.route("Confirm all entries.", audio)
+    assert result.reply.text == "Confirmed 2 entries. 1 entry still needs review."
+    assert [entry["verification"] for entry in workflow.active()["events"]] == ["confirmed", "confirmed", "pending"]
+
+
+@pytest.mark.parametrize("statement,kind", [
+    ("Aspirin 50 mg was given orally.", "medication"),
+    ("The patient received Hiperol at a dose of 50 mg orally.", "observation"),
+])
+def test_spoken_medication_name_correction_preserves_recorded_fields(system, statement, kind):
+    controller, model, workflow = system
+    voice = {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"}
+    controller.route("Start a new encounter.", voice)
+    recorded = controller.route("Document that " + statement, voice)
+    original = workflow.active()["events"][0]
+    assert original["kind"] == kind
+    assert recorded.reply.review_target
+    model.plan = "no model proposal"
+    corrected = controller.route("Correction, the medication name was paracetamol.]", voice)
+    new_entry = workflow.active()["events"][-1]
+    assert corrected.handled == ("correct",)
+    assert new_entry["kind"] == "medication"
+    assert new_entry["label"] == "paracetamol"
+    assert new_entry["fields"] == {"dose": "50", "dose_unit": "mg", "route": "orally"}
+    assert new_entry["clinical_time"] == original["clinical_time"]
+    assert new_entry["verification"] == "pending"
+    workflow.mark_readback_delivered(corrected.reply.review_target)
+    assert controller.route("Confirm.", voice).reply.text == "Entry confirmed."
+    first, new_entry = workflow.active()["events"]
+    assert first["text"] == original["text"] and first["verification"] == "superseded"
+    assert new_entry["verification"] == "confirmed"
+
+
+@pytest.mark.parametrize("kind", [None, "medication"])
+def test_misheard_dose_first_medication_stays_structured_until_name_is_reviewed(system, kind):
+    controller, model, workflow = system
+    voice = {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"}
+    controller.route("Start a new encounter.", voice)
+    statement = "Administered 100 mg of Paracetmol orally."
+    action = {"op": "record", "quote": statement}
+    if kind:
+        action["kind"] = kind
+
+    result = step(system, statement, action, source=voice)
+    heard = workflow.active()["events"][0]
+    assert result.handled == ("record",)
+    assert heard["kind"] == "medication" and heard["label"] == "Paracetmol"
+    assert heard["fields"] == {"dose": "100", "dose_unit": "mg", "route": "orally"}
+    assert heard["medication_identity"]["candidate"] is None
+    assert heard["medication_identity"]["suggestion"] == "paracetamol"
+    assert heard["unresolved"] == ["medication identity"]
+    assert "possible spelling is paracetamol" in result.reply.text
+    workflow.mark_readback_delivered(result.reply.review_target)
+    controller.route("Confirm.", voice)
+    assert workflow.active()["events"][0]["verification"] == "pending"
+
+    correction = controller.route("The medication name is paracetamol.", voice)
+    workflow.mark_readback_delivered(correction.reply.review_target)
+    assert controller.route("Confirm.", voice).reply.text == "Entry confirmed."
+    original, final = workflow.active()["events"]
+    assert original["verification"] == "superseded" and final["verification"] == "confirmed"
+    assert final["label"] == "paracetamol" and final["fields"] == heard["fields"]
+
+
+def test_dose_without_administration_or_drug_name_does_not_infer_completed_medication():
+    from app.clinical.events import extract_events
+
+    entry, = extract_events("Paracetamol 100 mg orally.", [])
+    assert entry["kind"] == "medication" and entry["assertion"] == "unspecified"
+    assert entry["unresolved"] == ["intervention status"]
+    entry, = extract_events("Administered 100 mg orally.", [])
+    assert entry["kind"] == "observation"

@@ -11,7 +11,8 @@ set "SECVERSE_LAUNCH_EXE="
 if exist "SecVerse.exe" if exist "_internal\." set "SECVERSE_LAUNCH_EXE=.\SecVerse.exe"
 if exist "dist\SecVerse\SecVerse.exe" if exist "dist\SecVerse\_internal\." set "SECVERSE_LAUNCH_EXE=.\dist\SecVerse\SecVerse.exe"
 
-rem Keep the existing command-line behavior when the source environment is installed.
+rem In a source checkout, run the current code when its environment is available.
+if exist "app\main.py" if exist ".venv\Scripts\python.exe" set "SECVERSE_LAUNCH_EXE="
 if not "%~1"=="" if exist ".venv\Scripts\python.exe" goto source
 if not defined SECVERSE_LAUNCH_EXE if not exist ".venv\Scripts\python.exe" goto missing_runtime
 if "%~1"=="" if not exist "%SECVERSE_MODELS%\asr\medasr\model.safetensors" goto missing_models

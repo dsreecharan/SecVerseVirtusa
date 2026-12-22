@@ -101,7 +101,7 @@ Invoke-WebRequest -Uri "$wakeRelease/silero_vad.onnx" -OutFile 'models/vad/siler
 & '.\Run SecVerse.bat'
 ```
 
-Diagnostics checks the local model hashes and exercises the model runtimes with a Python network guard. Wait for **Offline ready** in the app. After setup, double-click **Run SecVerse.bat** for subsequent launches. The launcher uses a packaged build when one is available and can also run from the Python environment.
+Diagnostics checks the local model hashes and exercises the model runtimes with a Python network guard. Wait for **Offline ready** in the app. After setup, double-click **Run SecVerse.bat** for subsequent launches. In a configured source checkout, the launcher runs the current Python code. It can also launch a portable Windows package.
 
 ## Demonstrate SecVerse
 
@@ -137,6 +137,7 @@ $demoOutput = Join-Path 'data' ('demo-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 | If this happens | Check this |
 | --- | --- |
 | The wake phrase is missed | Select the correct input in **Settings**, then try **Listen now**. |
+| The transcript is correct but the app asks what to do | For a note, say **“Document that”** followed by one short observation. Use **Voice assistant** to check what the app transcribed. |
 | An approval or closure is missed | Wait for playback and the listening indicator. If the session has expired, use **Listen now**. For closure, use **“Finish the encounter”**, then **“Confirm close”** after the prompt. |
 | Startup reports a missing or mismatched model | Run diagnostics, check the reported path against the model manifest, and confirm *SECVERSE_MODELS* points to the intended root. |
 

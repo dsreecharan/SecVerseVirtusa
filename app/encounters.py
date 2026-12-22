@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -8,14 +9,19 @@ from datetime import datetime
 from uuid import uuid4
 
 from app.clinical.context import link_context, relate, usable
-from app.clinical.events import SIDE, SITE, extract_events, missing_fields
+from app.clinical.events import MEDICATION_CUES, SIDE, SITE, classify, extract_events, missing_fields
 from app.clinical.language import stated_time
-from app.clinical.medication import BRANDS, identity, medication_fields, normalize_route
+from app.clinical.medication import identity, medication_fields, normalize_route
 from app.clinical.models import Entity
 from app.storage import Store, utc_now
 
 PENDING = {"pending", "deferred"}
 AUDIO_SOURCES = {"microphone", "synthetic_audio", "recorded_human"}
+MEDICATION_NAME = r"[\w][\w -]{0,79}"
+MEDICATION_NAME_COMMAND = re.compile(
+    rf"[\[\]\s]*(?:(?P<correction>correction)[, ]+)?(?:the )?(?:medication|medicine)(?P<name_field> name)? "
+    rf"(?:was|is) (?P<name>{MEDICATION_NAME})[.!]?[\[\]\s]*", re.I,
+)
 CLINICAL_CLOCK_FIELDS = ("clinical_time", "time_source", "time_expression", "clinical_day_offset",
                          "relative_minutes", "related_event_id")
 ALIASES = {
@@ -51,13 +57,15 @@ SLOT_LABELS = (
     "update the patient's condition", "update patient condition", "note this down",
 )
 INTENT_BY_FORM = {form: intent for intent, forms in ALIASES.items() for form in forms}
+EntryTarget = tuple[str, int]
+ReviewTarget = EntryTarget | tuple[str, tuple[EntryTarget, ...]]
 
 
 @dataclass(frozen=True)
 class Reply:
     text: str
     operation: str | None = None
-    review_target: tuple[str, int] | None = None
+    review_target: ReviewTarget | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +74,7 @@ class ManualEdit:
     entry_id: str
     text: str
     clock: str = ""
+    medication_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,14 +102,7 @@ def describe(event: dict) -> str:
         return event["text"].rstrip(".") + "."
     fields = event["fields"]
     if event["kind"] == "medication":
-        attributes = " ".join(str(fields[key]) for key in ("dose", "dose_unit", "route") if key in fields)
-        if "volume" in fields:
-            attributes += f", volume {fields['volume']} {fields['volume_unit']}"
-        if "concentration" in fields:
-            denominator = fields.get("concentration_denominator", "1")
-            per_unit = fields["concentration_unit"].replace("/", f" per {denominator} ", 1)
-            attributes += f", concentration {fields['concentration']} {per_unit}"
-        attributes = attributes.lstrip(", ")
+        attributes = ", ".join(medication_details(event))
     elif event["kind"] == "vital":
         attributes = " ".join(str(fields[key]) for key in ("value", "unit") if key in fields)
     else:
@@ -109,6 +111,36 @@ def describe(event: dict) -> str:
     detail = f", {attributes}" if attributes else ""
     missing = f" Missing: {', '.join(event['unresolved']).replace('_', ' ')}." if event["unresolved"] else ""
     return f"{event['label']}{detail}. {status.capitalize()}.{missing}"
+
+
+def medication_details(event: dict, *, compact: bool = False) -> list[str]:
+    fields = event["fields"]
+    dose = " ".join(str(fields[key]) for key in ("dose", "dose_unit") if key in fields)
+    route = fields.get("route", "")
+    if compact:
+        route = {"intravenous": "IV", "intramuscular": "IM"}.get(
+            event.get("normalized_route"), route
+        )
+        details = [value for value in (dose, route) if value]
+    else:
+        attributes = " ".join(value for value in (dose, route) if value)
+        details = [attributes] if attributes else []
+    if "volume" in fields:
+        details.append(f"volume {fields['volume']} {fields['volume_unit']}")
+    if "concentration" in fields:
+        denominator = fields.get("concentration_denominator", "1")
+        per_unit = fields["concentration_unit"].replace("/", f" per {denominator} ", 1)
+        details.append(f"concentration {fields['concentration']} {per_unit}")
+    return details
+
+
+def completed_interventions(events: list[dict]) -> dict[str, list[dict]]:
+    groups = {"medication": [], "procedure": []}
+    for event in events:
+        if (event["kind"] in groups and event["verification"] == "confirmed"
+                and event["assertion"] == "completed" and not event["unresolved"]):
+            groups[event["kind"]].append(event)
+    return groups
 
 
 def audio_capture_time(source: dict | None) -> str | None:
@@ -144,12 +176,15 @@ class Encounters:
         records = store.records()
         self.active_id = next((record["id"] for record in records if record["status"] != "closed"), None)
         self.last_id = self.active_id or (records[0]["id"] if records else None)
-        self.spoken_review: tuple[tuple[str, int], str] | None = None
+        self.spoken_review: tuple[ReviewTarget, str] | None = None
+        self.heard_entries: dict[EntryTarget, str] = {}
 
-    def mark_readback_delivered(self, target: tuple[str, int] | None) -> None:
+    def mark_readback_delivered(self, target: ReviewTarget | None) -> None:
         self.spoken_review = (target, utc_now()) if target else None
+        if self.spoken_review and target[0] != self.active_id and isinstance(target[1], int):
+            self.heard_entries[(target[0], target[1])] = self.spoken_review[1]
 
-    def heard_readback(self, target: tuple[str, int], source: dict | None) -> bool:
+    def heard_readback(self, target: ReviewTarget, source: dict | None) -> bool:
         if not source or source.get("source") != "microphone":
             return True
         return bool(self.spoken_review and target == self.spoken_review[0] and
@@ -176,6 +211,7 @@ class Encounters:
             "focus": None, "correction_target": None, "close_requested": False, "simulator_connected": False,
         }, "encounter_started", {"captured_at": captured_at} if captured_at else {})
         self.active_id = self.last_id = identifier
+        self.heard_entries.clear()
         return Reply("New synthetic patient encounter started.")
 
     def handle(self, text: str, source: dict | None = None) -> Reply:
@@ -212,7 +248,7 @@ class Encounters:
             return Reply("Documentation is paused. Say resume documentation to continue.")
         if intent == "dictation_prompt":
             return Reply("Go ahead with the details.")
-        if re.match(r"^correction\b", text, re.I) or (
+        if MEDICATION_NAME_COMMAND.fullmatch(text) or re.match(r"^correction\b", text, re.I) or (
                 current.get("correction_target") and self.correction_answer(current, text)):
             return self.correct(current, text, source)
         return self.record(current, text, source)
@@ -221,8 +257,14 @@ class Encounters:
         if intent == "summary":
             events = [event for event in current["events"] if event["verification"] == "confirmed"]
             pending = sum(event["verification"] in PENDING for event in current["events"])
-            summary = " ".join(describe(item) for item in events[-3:]) or "No confirmed entries yet."
-            return Reply(f"{summary} {pending} entries await verification.")
+            interventions = completed_interventions(events)
+            listed = {item["id"] for group in interventions.values() for item in group}
+            recent = [event for event in events if event["id"] not in listed][-3:]
+            summary = [describe(item) for item in recent]
+            for kind, label in (("medication", "Medications administered"), ("procedure", "Procedures performed")):
+                if interventions[kind]:
+                    summary.append(label + ". " + " ".join(describe(item) for item in interventions[kind]))
+            return Reply(" ".join(summary or ["No confirmed entries yet."]) + f" {pending} entries await verification.")
         if intent == "close":
             current["close_requested"] = True
             current["close_request_version"] = current["revision"] + 1
@@ -242,6 +284,7 @@ class Encounters:
                            simulator_connected=False)
             self.store.save(current, "encounter_closed", {"captured_at": captured_at} if captured_at else {})
             self.active_id = None
+            self.heard_entries.clear()
             return Reply("Encounter closed.", "closed")
         if intent == "cancel_close":
             current["close_requested"] = False
@@ -317,21 +360,47 @@ class Encounters:
         return self._prepare_manual_edit(self.store.get(edit.encounter_id), edit)
 
     @staticmethod
+    def can_correct_medication(entry: dict, *, typed: bool = False) -> bool:
+        return entry["kind"] == "medication" or (
+            entry["kind"] == "observation" and not entry["fields"].get("category")
+            and (typed or bool(MEDICATION_CUES.search(entry["text"]) and medication_fields(entry["text"])))
+        )
+
+    @staticmethod
+    def apply_medication_name(entry: dict, name: str, source_text: str, *, typed: bool = False) -> None:
+        if entry["kind"] != "medication":
+            entry.update(kind="medication", assertion=classify(source_text, "medication"),
+                         fields=medication_fields(source_text))
+        named = identity(name)
+        if typed and named["candidate"] is None:
+            named["method"] = "manual name correction (no terminology match)"
+        entry.update(label=name, medication_identity=named,
+                     unresolved=missing_fields("medication", entry["assertion"], entry["fields"]))
+        if named["candidate"] is None and not typed:
+            entry["unresolved"].append("medication identity")
+        if route := entry["fields"].get("route"):
+            entry["normalized_route"] = normalize_route(route)
+        entry["documentation_quality"] = "ambiguous" if entry["unresolved"] else "structured"
+
+    @staticmethod
     def _prepare_manual_edit(current: dict, edit: ManualEdit) -> ManualPreview:
         selected, family = Encounters.manual_lineage(current, edit.entry_id)
+        if selected["verification"] == "deleted":
+            raise ValueError("This entry was deleted.")
         text = edit.text.strip()
         clock = edit.clock.strip()
+        medication_name = edit.medication_name.strip()
         if not text or len(text) > 1000:
             raise ValueError("Enter a corrected statement of 1 to 1,000 characters.")
         if clock and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
             raise ValueError("Enter the clinical time as HH:MM, such as 14:30.")
         live = usable(family)
         latest = live[-1] if live else family[-1]
-        if text == latest["text"].strip() and (not clock or (
+        if not medication_name and text == latest["text"].strip() and (not clock or (
                 clock == latest.get("clinical_time") and latest.get("time_source") == "stated_clock")):
             raise ValueError("Change the statement or clinical time before reviewing.")
         if text == selected["text"].strip():
-            entry = deepcopy(selected)
+            entry = deepcopy(latest if medication_name else selected)
             for key in ("span", "clause_span", "assertion_span"):
                 entry[key] = [0, len(text)]
             entry["relationships"] = [link for link in selected.get("relationships", ())
@@ -342,6 +411,16 @@ class Encounters:
             if len(entries) != 1:
                 raise ValueError("Enter the complete wording for one clinical entry.")
             entry = entries[0]
+        if medication_name:
+            if not re.fullmatch(MEDICATION_NAME, medication_name):
+                raise ValueError("Enter one medication name using letters, numbers, spaces or hyphens.")
+            if not Encounters.can_correct_medication(entry, typed=True):
+                raise ValueError("Select an entry that documents a medication before changing its name.")
+            Encounters.apply_medication_name(entry, medication_name, entry["text"], typed=True)
+            if text == selected["text"].strip():
+                entry["text"] = f"Medication name corrected to {medication_name}."
+                for key in ("span", "clause_span", "assertion_span"):
+                    entry[key] = [0, len(entry["text"])]
 
         # Keep the documented event time for wording-only edits.
         if clock:
@@ -373,13 +452,16 @@ class Encounters:
         replacement = fresh.entry
         timestamp = utc_now()
         verified = replacement["verification"] == "confirmed"
-        superseded = [item for item in live if verified or item["verification"] != "confirmed"]
+        name_corrected = bool(edit.medication_name.strip())
+        superseded = [item for item in live if verified or name_corrected or item["verification"] != "confirmed"]
         for item in superseded:
             item.update(verification="superseded", corrected_at=timestamp)
         source = {"source": "manual_edit"}
         if edit.clock.strip():
             source["clinical_time_override"] = edit.clock.strip()
-        source_id = self.add_utterance(current, edit.text.strip(), source)
+        if name_corrected:
+            source["corrected_medication_name"] = edit.medication_name.strip()
+        source_id = self.add_utterance(current, replacement["text"] if name_corrected else edit.text.strip(), source)
         for key in ("supersedes", "replaces_draft"):
             replacement.pop(key, None)
         replacement.update(id=str(uuid4()), version=max(item["version"] for item in family) + 1,
@@ -388,8 +470,9 @@ class Encounters:
                            extraction_method="manual correction", entities=[])
         relate(replacement, "corrects", selected)
         if confirmed:
-            replacement["supersedes"] = confirmed["id"]
-            if verified:
+            if verified or not name_corrected:
+                replacement["supersedes"] = confirmed["id"]
+            if verified or name_corrected:
                 relate(replacement, "supersedes", confirmed)
         current["events"].append(replacement)
         affected = {item["id"] for item in family}
@@ -403,12 +486,7 @@ class Encounters:
                 current["correction_target"] = None
             current.update(close_requested=False)
         if any(item["fields"].get("category") == "demographics" for item in [*family, replacement]):
-            for key in ("name", "age", "provisional_identifier"):
-                current["patient"].pop(key, None)
-                for item in current["events"]:
-                    if item["verification"] == "confirmed" and item["fields"].get("category") == "demographics":
-                        if key in item["fields"]:
-                            current["patient"][key] = item["fields"][key]
+            self.refresh_demographics(current)
         updated = self.store.save(current, "entry_manually_edited", {
             "original_id": selected["id"], "replacement": replacement,
             "superseded_entry_ids": [item["id"] for item in superseded],
@@ -417,9 +495,45 @@ class Encounters:
             self.mark_readback_delivered(None)
         return updated, replacement["id"]
 
+    @staticmethod
+    def refresh_demographics(current: dict) -> None:
+        for key in ("name", "age", "provisional_identifier"):
+            current["patient"].pop(key, None)
+            for item in current["events"]:
+                if item["verification"] == "confirmed" and item["fields"].get("category") == "demographics":
+                    if key in item["fields"]:
+                        current["patient"][key] = item["fields"][key]
+
+    def delete_entry(self, encounter_id: str, entry_id: str) -> dict:
+        current = self.store.get(encounter_id)
+        entry = next((item for item in current["events"] if item["id"] == entry_id and item["kind"] != "device"), None)
+        if entry is None:
+            raise ValueError("Select a clinical entry to delete.")
+        if entry["verification"] == "deleted":
+            return current
+        previous = entry["verification"]
+        entry.update(verification="deleted", deleted_at=utc_now())
+        if current["focus"] == entry_id:
+            current["focus"] = next((item["id"] for item in current["events"] if item["verification"] == "pending"), None)
+        if current["correction_target"] == entry_id:
+            current["correction_target"] = None
+        if current["status"] != "closed":
+            current["close_requested"] = False
+        if entry["fields"].get("category") == "demographics":
+            self.refresh_demographics(current)
+        updated = self.store.save(current, "entry_manually_deleted", {
+            "entry_id": entry_id, "version": entry["version"], "previous_verification": previous,
+        })
+        if encounter_id == self.active_id:
+            self.mark_readback_delivered(None)
+            self.heard_entries.pop(self.target(entry), None)
+        return updated
+
     def review(self, current: dict, intent: str, source: dict | None = None) -> Reply:
         pending = sorted((event for event in current["events"] if event["verification"] in PENDING),
                          key=lambda event: event["verification"] == "deferred")
+        if intent == "confirm_all":
+            return self.confirm_all(current, pending, source)
         if intent == "read_medication":
             pending = [event for event in pending if event["kind"] == "medication"]
             if not pending:
@@ -445,20 +559,13 @@ class Encounters:
             return Reply(describe(selected) + " Please provide the missing details, or say skip this clarification.")
         if intent in {"confirm", "reject", "defer"} and not self.heard_readback(self.target(selected), source):
             return Reply("Wait for the entry to be read back. " + describe(selected), review_target=self.target(selected))
-        if intent == "confirm" and selected.get("supersedes"):
-            original = next(event for event in current["events"] if event["id"] == selected["supersedes"])
-            if original["verification"] in {"rejected", "superseded"}:
-                return Reply("The original entry has already changed. Reject this draft before trying again.")
-            original["verification"] = "superseded"
-            original["corrected_at"] = utc_now()
-            relate(selected, "supersedes", original)
-        selected["verification"] = {"confirm": "confirmed", "reject": "rejected", "defer": "deferred"}[intent]
         if intent == "confirm":
-            selected["confirmed_at"] = utc_now()
-            if selected["fields"].get("category") == "demographics":
-                for key in ("name", "age", "provisional_identifier"):
-                    if key in selected["fields"]:
-                        current["patient"][key] = selected["fields"][key]
+            original = next((event for event in current["events"] if event["id"] == selected.get("supersedes")), None)
+            if selected.get("supersedes") and (not original or original["verification"] in {"rejected", "superseded"}):
+                return Reply("The original entry has already changed. Reject this draft before trying again.")
+            self.confirm_entry(current, selected, original, utc_now())
+        else:
+            selected["verification"] = {"reject": "rejected", "defer": "deferred"}[intent]
         remaining = [event for event in pending if event["id"] != selected["id"] and event["verification"] == "pending"]
         current["focus"] = remaining[0]["id"] if remaining else None
         if current["correction_target"] == selected["id"]:
@@ -466,17 +573,73 @@ class Encounters:
         self.store.save(current, f"entry_{selected['verification']}", {"entry": selected})
         label = selected["verification"].capitalize()
         if remaining:
-            return Reply(f"Entry {label.lower()}. {describe(remaining[0])}", review_target=self.target(remaining[0]))
+            return Reply(f"Entry {label.lower()}. {describe(remaining[0])}",
+                         review_target=self.target(remaining[0]))
         return Reply(f"Entry {label.lower()}.")
+
+    @staticmethod
+    def confirm_entry(current: dict, selected: dict, original: dict | None, timestamp: str) -> None:
+        if original and original["verification"] != "deleted":
+            original.update(verification="superseded", corrected_at=timestamp)
+            relate(selected, "supersedes", original)
+        selected.update(verification="confirmed", confirmed_at=timestamp)
+        if selected["fields"].get("category") == "demographics":
+            for key in ("name", "age", "provisional_identifier"):
+                if key in selected["fields"]:
+                    current["patient"][key] = selected["fields"][key]
+
+    def confirm_all(self, current: dict, pending: list[dict], source: dict | None) -> Reply:
+        if not pending:
+            return Reply("No entries await verification.")
+        if current["close_requested"] or current["status"] != "active":
+            return Reply("Keep the encounter open and resume documentation before confirming entries.")
+        active_entries = {event["id"]: event for event in usable(current["events"])}
+        prior_entries = {**active_entries, **{event["id"]: event for event in current["events"]
+                                            if event["verification"] == "deleted"}}
+        replacements = Counter(event["supersedes"] for event in pending if event.get("supersedes"))
+        eligible = [
+            event for event in pending
+            if event["id"] in active_entries and not event["unresolved"] and event["id"] not in replacements
+            and (not event.get("supersedes")
+                 or event["supersedes"] in prior_entries and replacements[event["supersedes"]] == 1)
+        ]
+        if not eligible:
+            return Reply("No entries are ready to confirm. Review the missing details or corrections in the timeline.")
+        targets = tuple(self.target(event) for event in eligible)
+        batch = (current["id"], targets)
+        captured_at = (source or {}).get("captured_at") or ""
+        all_heard = all(target in self.heard_entries and captured_at >= self.heard_entries[target] for target in targets)
+        if not all_heard and not self.heard_readback(batch, source):
+            details = " ".join(f"Entry {i}. {describe(event)}" for i, event in enumerate(eligible, 1))
+            return Reply(f"{len(eligible)} entries are ready to confirm. {details} Say confirm all entries after the readback.",
+                         review_target=batch)
+        timestamp = utc_now()
+        for event in eligible:
+            self.confirm_entry(current, event, prior_entries.get(event.get("supersedes")), timestamp)
+        remaining = [event for event in pending if event["verification"] in PENDING]
+        if current["correction_target"] not in {event["id"] for event in remaining}:
+            current["correction_target"] = None
+        current["focus"] = remaining[0]["id"] if remaining else None
+        self.store.save(current, "entries_confirmed", {"entries": eligible})
+        self.mark_readback_delivered(None)
+        reply = f"Confirmed {len(eligible)} {'entry' if len(eligible) == 1 else 'entries'}."
+        if remaining:
+            reply += " 1 entry still needs review." if len(remaining) == 1 else f" {len(remaining)} entries still need review."
+        return Reply(reply)
 
     @staticmethod
     def medication_prompt(entry: dict) -> str:
         if "medication identity" in entry["unresolved"]:
-            return "Please name the medication, or say skip this clarification."
+            if suggestion := entry.get("medication_identity", {}).get("suggestion"):
+                return (f"I heard {entry['label']}. A possible spelling is {suggestion}. "
+                        "Say the medication name is, followed by the correct name, or use Edit entry.")
+            return f"I heard {entry['label']}. Say the medication name is, followed by the correct name, or use Edit entry."
         if "dose" in entry["unresolved"] or "dose_unit" in entry["unresolved"]:
             return f"{entry['label']}. Please state the dose and unit, or say skip this clarification."
         if "route" in entry["unresolved"]:
             return f"{entry['label']}. Please state the route, or say skip this clarification."
+        if "intervention status" in entry["unresolved"]:
+            return describe(entry) + " State what happened to the medication, including whether it was given."
         return describe(entry)
 
     def request_correction(self, current: dict, kind: str | None, name: str | None = None) -> Reply:
@@ -491,7 +654,7 @@ class Encounters:
         if kind == "vital":
             return Reply(f"Correcting {entry['label']}. Repeat the measurement name, value, and unit.")
         if entry["kind"] == "medication":
-            return Reply(f"Correcting {entry['label']}. State the corrected dose and route as applicable.")
+            return Reply(f"Correcting {entry['label']}. State the corrected name, dose, or route.")
         return Reply(f"Correcting {entry['label']}. State the corrected detail.")
 
     @staticmethod
@@ -512,17 +675,18 @@ class Encounters:
         selected_id = target_id or current.get("correction_target")
         explicit = next((event for event in candidates if event["id"] == selected_id), None)
         corrected_text = re.split(r",?\s+not\b", text, maxsplit=1, flags=re.I)[0]
-        named_identity = re.fullmatch(r"(?:correction[, ]+)?(?:the )?medication (?:was|is) ([\w -]{1,80})[.!]?",
-                                      corrected_text, re.I)
-        clarification = (identity(named_identity[1].strip()) if named_identity and explicit and
-                         "medication identity" in explicit["unresolved"] else None)
-        if clarification and not clarification["candidate"]:
-            return Reply("Please repeat the full medication name, or say skip this clarification.")
+        named_identity = MEDICATION_NAME_COMMAND.fullmatch(corrected_text.strip())
+        correction_name = named_identity["name"].strip() if named_identity else ""
+        if correction_name and not identity(correction_name)["candidate"]:
+            return Reply("I couldn’t match that medication name. Repeat it or enter it in Edit entry.")
         clock = stated_time(corrected_text)
         laterality = re.search(rf"\b({SIDE}) ({SITE})\b", corrected_text, re.I)
         named = [event for event in candidates if re.search(r"\b" + re.escape(event["label"]) + r"\b", corrected_text, re.I)]
-        if explicit:
-            matching = [explicit] if clarification or not named or all(event["id"] == explicit["id"] for event in named) else []
+        if correction_name:
+            matching = ([explicit] if explicit and self.can_correct_medication(explicit) else
+                        [event for event in candidates if self.can_correct_medication(event)])
+        elif explicit:
+            matching = [explicit] if not named or all(event["id"] == explicit["id"] for event in named) else []
         elif named:
             matching = named
         elif re.search(r"\bprocedure\b", corrected_text, re.I):
@@ -534,6 +698,8 @@ class Encounters:
             matching = [event for event in candidates if event["kind"] == "medication"]
         original = matching[0] if len(matching) == 1 else None
         if not original:
+            if correction_name:
+                return Reply("I can’t tell which medication entry to change. Select it in Clinical timeline and choose Edit entry.")
             source_id = self.add_utterance(current, text, source)
             self.store.save(current, "correction_reference_unresolved", {"utterance_id": source_id})
             if clock["clinical_time"] or laterality:
@@ -551,10 +717,10 @@ class Encounters:
                                                           r"temperature|respiratory rate|blood glucose|pain score|GCS)\b",
                                                           corrected_text, re.I):
                 return Reply("Please repeat the same measurement name with one value and its unit.")
-        elif kind == "medication":
+        elif kind == "medication" and not correction_name:
             fields = medication_fields(corrected_text)
-            if not fields and not clock["clinical_time"] and not clarification:
-                return Reply("Please repeat the corrected numeric dose and unit, or state the route.")
+            if not fields and not clock["clinical_time"]:
+                return Reply("Say the medication name was, followed by the corrected name, or state the dose and route.")
         elif laterality and kind in {"finding", "procedure"}:
             fields = {"laterality": laterality[1].lower(), "site": laterality[2].lower()}
         elif explicit and kind in {"finding", "procedure"} and original["fields"].get("site"):
@@ -562,7 +728,7 @@ class Encounters:
                                 rf"({SIDE})(?: (?:one|side))?[.!]?\s*", corrected_text, re.I)
             if side:
                 fields = {"laterality": side[1].lower(), "site": original["fields"]["site"]}
-        if not fields and not clock["clinical_time"] and not clarification:
+        if not fields and not clock["clinical_time"] and not correction_name:
             return Reply("Please state the corrected site or time.")
         source_id = self.add_utterance(current, text, source)
         correction = deepcopy(original)
@@ -582,9 +748,6 @@ class Encounters:
         correction["fields"].update(fields)
         if "route" in fields:
             correction["normalized_route"] = normalize_route(fields["route"])
-        if clarification:
-            correction["medication_identity"] = clarification
-            correction["label"] = BRANDS.get(clarification["original"].casefold(), clarification["original"])
         if fields.get("laterality") and kind == "finding" and original["label"].casefold().endswith("pain"):
             correction["label"] = f"{fields['laterality']} {fields['site']} pain"
         if clock["clinical_time"]:
@@ -596,7 +759,10 @@ class Encounters:
         correction["unresolved"] = missing_fields(kind, correction["assertion"], correction["fields"])
         correction["unresolved"].extend(field for field in original["unresolved"]
                                         if field in {"procedure identity", "medication identity", "referenced finding"}
-                                        and not (clarification and field == "medication identity"))
+                                        and not (correction_name and field == "medication identity"))
+        if correction_name:
+            # Reclassification of a verbatim note uses the original statement for dose and route.
+            self.apply_medication_name(correction, correction_name, original["text"])
         correction["documentation_quality"] = "ambiguous" if correction["unresolved"] else "structured"
         current["events"].append(correction)
         current.update(focus=correction["id"], correction_target=None)

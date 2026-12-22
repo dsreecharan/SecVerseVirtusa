@@ -4,7 +4,8 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from app.clinical.language import NUMBER, number, stated_time
-from app.clinical.medication import identity, medication_fields, normalize_route, terminology_spans
+from app.clinical.medication import (CONTEXTUAL_TERMS, DOSE, identity, medication_fields, normalize_route,
+                                     spelling_suggestion, terminology_spans)
 from app.clinical.models import Entity
 
 SENTENCE_END = re.compile(r"[!?;\n]+|\.(?=\s|$)")
@@ -32,21 +33,23 @@ UNKNOWN_VITAL = re.compile(r"\b(?:unavailable|unknown|unable to (?:get|measure|o
 COMPLETED = {
     "medication": re.compile(r"\b(?:given|gave|administered|received|took|taken|injected|delivered)\b", re.I),
     "procedure": re.compile(r"\b(?:applied|started|performed|placed|completed|inserted|intubated|"
-                             r"splinted|suctioned|defibrillated|positioned|given)\b", re.I),
+                             r"splinted|suctioned|defibrillated|positioned|given|administered)\b", re.I),
 }
 MEDICATION_CUES = re.compile(r"\b(?:administer\w*|medications?|dose|dosage|give|gave|given|receiv\w+|"
                              r"takes?|taking|taken|took|withheld|tablets?|injected|prescribed|provid\w+|"
                              r"deliver\w*|consider\w*|attempt\w*|planned)\b", re.I)
+DOSE_NAME = re.compile(r"^\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z-]{2,79})\b", re.I)
 PROCEDURE_CUES = re.compile(r"\b(?:procedures?|interventions?|perform\w*|complet\w*|appl\w+|placed|"
                             r"insert\w*|started|attempt\w*|underwent|planned|intubated|splinted|"
-                            r"defibrillated|positioned|suctioned)\b", re.I)
+                            r"defibrillated|positioned|suctioned|oxygen (?:was )?administered|administered oxygen)\b", re.I)
 PROCEDURES = {
     "Oxygen administration": r"oxygen(?: therapy| administration| support)?",
     "IV cannulation": r"iv (?:cannulation|cannula|access|line|insertion)|(?:insert|start|place) an? iv",
     "Airway intervention": r"airway (?:intervention|adjunct|management)|intubation|intubated|bag valve mask|bvm",
     "Airway suction": r"(?:airway |oral )?suction(?:ed|ing)?",
     "Wound dressing": r"(?:wound |sterile |pressure )?dressing",
-    "Bleeding control": r"(?:bleeding|haemorrhage|hemorrhage) control|direct pressure|tourniquet",
+    "Bleeding control": r"(?:bleeding|haemorrhage|hemorrhage) control|direct pressure",
+    "Tourniquet application": r"tourniquet(?: application)?",
     "Splint application": r"splint(?: application|ing|ed)?",
     "Cervical immobilization": r"cervical (?:collar|immobili[sz]ation)|c[ -]collar",
     "CPR": r"cpr|cardiopulmonary resuscitation|chest compressions",
@@ -271,13 +274,19 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
         candidates.append(Candidate("finding", match[0].lower(), start + match.start(), start + match.end(), fields))
 
     medication_context = bool(MEDICATION_CUES.search(clause))
+    has_dose = bool(DOSE.search(clause))
     for lower, upper, term in terminology_spans(clause):
-        if medication_context or clause.strip(" ,").casefold() == term:
+        if medication_context or has_dose or clause.strip(" ,").casefold() == term:
             found = identity(clause[lower:upper])
             label = found["candidate"] if found["method"] == "RxNorm brand relationship" else clause[lower:upper]
             candidate = Candidate("medication", label, start + lower, start + upper, method=found["method"])
             if not any(intersects(candidate, other) for other in candidates):
                 candidates.append(candidate)
+
+    if not any(candidate.kind == "medication" for candidate in candidates):
+        if unknown_medication := unrecognized_medication(clause, start):
+            if not any(intersects(unknown_medication, other) for other in candidates):
+                candidates.append(unknown_medication)
 
     for item in evidence:
         if item.label not in PRIMARY.get(item.kind, ()) and item.label not in OTHER_VITALS:
@@ -327,6 +336,28 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
             if not any(intersects(candidate, item) for item in candidates):
                 candidates.append(candidate)
     return sorted(candidates, key=lambda candidate: (candidate.start, candidate.end))
+
+
+def unrecognized_medication(clause: str, start: int) -> Candidate | None:
+    doses = list(DOSE.finditer(clause))
+    if len(doses) != 1:
+        return None
+    dose = doses[0]
+    if not re.search(r"\b(?:gave|given|administered|received)\s+$", clause[:dose.start()], re.I):
+        return None
+    name = DOSE_NAME.match(clause[dose.end():])
+    if not name or name["name"].casefold() in CONTEXTUAL_TERMS | {
+        "by", "medication", "medicine", "drug", "fluid"
+    }:
+        return None
+    if normalize_route(name["name"]):
+        return None
+    tail = clause[dose.end() + name.end():].strip(" ,.")
+    if tail and not normalize_route(tail):
+        return None
+    lower, upper = name.span("name")
+    return Candidate("medication", name["name"], start + dose.end() + lower, start + dose.end() + upper,
+                     method="unrecognized name in administration")
 
 
 def observation_fields(clause: str) -> tuple[str | None, dict]:
@@ -405,8 +436,11 @@ def make_event(candidate: Candidate, clause: str, evidence: list[Entity], scope:
     if candidate.kind == "medication":
         original = clause[candidate.start - scope[0]:candidate.end - scope[0]]
         attributes["medication_identity"] = identity(original)
-        if candidate.method == "model span" and attributes["medication_identity"]["candidate"] is None:
+        if (candidate.method in {"model span", "unrecognized name in administration"}
+                and attributes["medication_identity"]["candidate"] is None):
             unresolved.append("medication identity")
+            if suggestion := spelling_suggestion(original):
+                attributes["medication_identity"]["suggestion"] = suggestion
         if "route" in candidate.fields:
             attributes["normalized_route"] = normalize_route(candidate.fields["route"])
     if status == "uncertain" and re.search(r"\bsuspect(?:ed)?\b", clause, re.I):

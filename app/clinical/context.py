@@ -13,7 +13,7 @@ CHANGE = re.compile(r"\b(?:now|reassessment|on reassessment|worse|better|worsene
 
 def usable(events: list[dict]) -> list[dict]:
     return [event for event in events if event["kind"] != "device"
-            and event["verification"] not in {"rejected", "superseded"}]
+            and event["verification"] not in {"rejected", "superseded", "deleted"}]
 
 
 def relate(event: dict, kind: str, target: dict) -> None:

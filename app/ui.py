@@ -8,7 +8,7 @@ from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QS
 from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QPushButton,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QSplitter, QStackedWidget, QTabBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -146,6 +146,7 @@ class Window(QMainWindow):
         self.reduced_motion = self.preferences.value("reduced_motion", False, type=bool)
         self.theme = THEMES[self.theme_name]
         self.current = None
+        self.preview_samples = None
         self.timeline_override = None
         self.history_record = None
         self.entry_editor = None
@@ -500,7 +501,8 @@ class Window(QMainWindow):
         self.evidence_panel.setPlaceholderText("Transcript and correction details")
         evidence_layout.addWidget(self.evidence_panel, 1)
         self.edit_button = self.make_button("Edit entry", "clipboard-list", self.edit_current_entry, primary=True)
-        evidence_layout.addWidget(self.edit_button)
+        self.delete_button = self.make_button("Delete entry", "x", self.delete_current_entry)
+        evidence_layout.addLayout(row_layout(self.edit_button, self.delete_button))
         self.raw_button = self.make_button("Show raw evidence", "clipboard-list")
         self.raw_button.setCheckable(True)
         self.raw_button.toggled.connect(self.inspect_event)
@@ -557,6 +559,7 @@ class Window(QMainWindow):
         self.monitor_status = label("Simulated monitor disconnected", "Caption")
         actions.addWidget(self.monitor_status, 1)
         self.connect_button = self.make_button("Connect simulator", "monitor", self.toggle_simulator, primary=True)
+        self.connect_button.setEnabled(False)
         actions.addWidget(self.connect_button)
         interior.addLayout(actions)
         self.device_table = table(("Measurement", "Value", "Measured", "Signal", "Source"), 0)
@@ -745,6 +748,7 @@ class Window(QMainWindow):
         worker.problem.connect(self.show_problem)
         worker.ready.connect(self.ready)
         worker.snapshot.connect(self.update_snapshot)
+        worker.simulator_preview.connect(self.update_simulator_preview)
         worker.records.connect(self.update_records)
         worker.transcript.connect(self.add_transcript)
         worker.response.connect(self.assistant_reply.setPlainText)
@@ -753,6 +757,7 @@ class Window(QMainWindow):
         worker.export_failed.connect(lambda error: self.report_status.setText(f"Export failed. {error}"))
         worker.manual_preview.connect(self.manual_preview_ready)
         worker.manual_saved.connect(self.manual_edit_saved)
+        worker.entry_deleted.connect(self.manual_entry_deleted)
         worker.manual_error.connect(self.manual_edit_error)
         worker.print_report.connect(self.print_voice)
         worker.history.connect(self.show_history)
@@ -762,6 +767,7 @@ class Window(QMainWindow):
         self.offline.setText("Offline ready")
         self.backends.setText(f"MedASR {detail['asr'].upper()}  ·  MedGemma {detail['intelligence']}  ·  {detail['audio']}")
         self.refresh.setEnabled(True)
+        self.refresh_simulator()
         self.refresh_voice()
         self.inspect_event()
         if detail["fallback"]:
@@ -773,6 +779,7 @@ class Window(QMainWindow):
         if state == "Runtime unavailable":
             self.models_ready = False
             self.offline.setText("Runtime unavailable")
+            self.connect_button.setEnabled(False)
         self.refresh_voice()
 
     def show_wake(self) -> None:
@@ -872,17 +879,22 @@ class Window(QMainWindow):
             self.timeline_status.setText(f"{record['patient']['id']}  /  {record['status'].capitalize()}  /  {duration}")
         else:
             self.timeline_status.setText("Waiting for an encounter")
-        if record and record["simulator_connected"]:
+        if self.preview_samples is not None or (record and record["simulator_connected"]):
+            mode = "Simulator preview · samples are not saved" if self.preview_samples is not None else "Simulated monitor connected"
             source = self.last_device_sample
-            if source:
+            if record and record["status"] == "paused" and self.preview_samples is None:
+                status = "Documentation paused"
+            elif source:
                 age = max(0, round((datetime.now(timezone.utc) - source).total_seconds()))
                 stale = age > max(5, self.settings.simulator_interval_seconds * 2.5)
                 status = f"{'Stale sample' if stale else 'Latest sample'} {age}s ago"
             else:
                 status = "Waiting for first sample"
-            self.monitor_status.setText(f"Simulated monitor connected  ·  {status}")
+            self.monitor_status.setText(f"{mode}  ·  {status}")
         else:
-            self.monitor_status.setText("Simulated monitor disconnected")
+            can_record = bool(record and record["status"] != "closed")
+            self.monitor_status.setText("Simulated monitor disconnected" if can_record else
+                                        "No open encounter · Connect simulator to preview samples")
 
     @staticmethod
     def event_row(event: dict, capture_times: dict) -> dict:
@@ -909,13 +921,8 @@ class Window(QMainWindow):
     def update_snapshot(self, record) -> None:
         self.current = record
         events = record["events"] if record else []
-        documented = [event for event in events if event["kind"] != "device"]
+        documented = [event for event in events if event["kind"] != "device" and event["verification"] != "deleted"]
         simulated = [event for event in events if event["kind"] == "device"]
-        self.monitor_events = simulated
-        self.last_device_sample = datetime.fromisoformat(simulated[-1]["received_at"]) if simulated else None
-        connected = bool(record and record["simulator_connected"])
-        self.connect_button.setText("Disconnect simulator" if connected else "Connect simulator")
-        self.connect_button.setEnabled(bool(record and record["status"] != "closed"))
         self.export_button.setEnabled(bool(record or self.saved.currentItem()))
         patient = record["patient"] if record else {}
         self.patient_name.setText(patient.get("name") or patient.get("id") or "No open encounter")
@@ -936,7 +943,7 @@ class Window(QMainWindow):
         self.confirmation_hint.setText("Review aloud after the readback" if waiting else "No entries awaiting confirmation")
         self.update_timeline()
         self.update_vitals(documented, simulated, capture_times)
-        self.update_trace()
+        self.refresh_simulator()
         self.tick()
         self.refresh_voice()
         utterances = record.get("utterances", ()) if record else ()
@@ -972,16 +979,6 @@ class Window(QMainWindow):
         animation.start()
 
     def update_vitals(self, documented: list, simulated: list, capture_times: dict) -> None:
-        latest = {}
-        samples = []
-        for event in simulated:
-            reading = self.vital_reading(event)
-            time = local_clock(event["clinical_time"])
-            label_text = event["label"]
-            latest[label_text] = (label_text, reading, time, event["simulation"]["signal_quality"].capitalize(), "SIMULATED")
-            samples.append((time, label_text, reading, "SIMULATED"))
-        fill_table(self.device_table, list(latest.values()))
-        fill_table(self.device_history, list(reversed(samples)))
         voice = {}
         recorded_rows = []
         for event in documented:
@@ -1020,9 +1017,39 @@ class Window(QMainWindow):
         self.trace.set_samples([event for event in getattr(self, "monitor_events", ())
                                 if event["label"] == self.graph_metric.currentText()])
 
+    def update_simulator_preview(self, samples: list | None) -> None:
+        self.preview_samples = samples
+        self.refresh_simulator()
+        self.tick()
+
+    def refresh_simulator(self) -> None:
+        preview = self.preview_samples is not None
+        record = self.current or {}
+        self.monitor_events = self.preview_samples if preview else [
+            event for event in record.get("events", ()) if event["kind"] == "device"
+        ]
+        self.last_device_sample = (datetime.fromisoformat(self.monitor_events[-1]["received_at"])
+                                   if self.monitor_events else None)
+        connected = preview or record.get("simulator_connected", False)
+        self.connect_button.setText("Disconnect simulator" if connected else "Connect simulator")
+        self.connect_button.setEnabled(self.models_ready)
+        source = "PREVIEW" if preview else "SIMULATED"
+        latest = {}
+        samples = []
+        for event in self.monitor_events:
+            label_text = event["label"]
+            reading = self.vital_reading(event)
+            time = local_clock(event["clinical_time"])
+            latest[label_text] = (label_text, reading, time, event["simulation"]["signal_quality"].capitalize(), source)
+            samples.append((time, label_text, reading, source))
+        fill_table(self.device_table, list(latest.values()))
+        fill_table(self.device_history, list(reversed(samples)))
+        self.update_trace()
+
     def toggle_simulator(self) -> None:
-        if self.current:
-            self.worker.submit("simulator", not self.current["simulator_connected"])
+        connected = self.preview_samples is not None or bool(self.current and self.current["simulator_connected"])
+        active_id = self.current["id"] if self.current and self.current["status"] != "closed" else None
+        self.worker.submit("simulator", (active_id, not connected))
 
     def open_event(self, item: QListWidgetItem) -> None:
         identifier = item.data(Qt.ItemDataRole.UserRole)["id"]
@@ -1033,7 +1060,8 @@ class Window(QMainWindow):
     def update_timeline(self) -> None:
         record = self.timeline_override or self.current or {}
         captured = utterance_capture_times(record)
-        events = [event for event in record.get("events", ()) if event["kind"] != "device"]
+        events = [event for event in record.get("events", ())
+                  if event["kind"] != "device" and event["verification"] != "deleted"]
         self.timeline.set_rows([self.event_row(event, captured) for event in sorted(events, key=timeline_order)])
         self.empty_timeline.setVisible(not events)
         self.current_timeline_button.setVisible(self.timeline_override is not None)
@@ -1064,6 +1092,7 @@ class Window(QMainWindow):
     def inspect_event(self) -> None:
         record, event = self.timeline_selection()
         self.edit_button.setEnabled(event is not None and self.models_ready)
+        self.delete_button.setEnabled(event is not None and self.models_ready)
         self.raw_button.setEnabled(event is not None)
         self.raw_button.setText("Show transcript" if self.raw_button.isChecked() else "Show raw evidence")
         if event is None:
@@ -1090,6 +1119,8 @@ class Window(QMainWindow):
             lines.append(f"Reported by  ·  {event['reported_by']}")
         if event["unresolved"]:
             lines.append("Unresolved  ·  " + ", ".join(item.replace("_", " ") for item in event["unresolved"]))
+        if suggestion := event.get("medication_identity", {}).get("suggestion"):
+            lines.append(f"Possible spelling  ·  {suggestion}. Verify the name before applying it.")
         if original:
             lines.extend(("", "Corrected entry", f"v{original['version']}  ·  {describe(original)}"))
         if corrections:
@@ -1109,6 +1140,23 @@ class Window(QMainWindow):
         self.entry_editor = editor
         editor.open()
 
+    def delete_current_entry(self) -> None:
+        record, entry = self.timeline_selection()
+        if not entry or not self.models_ready or self.entry_editor:
+            return
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Delete clinical entry")
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText("Delete this entry from the encounter?")
+        dialog.setInformativeText(describe(entry) + "\n\nThe audit history will retain this change.")
+        remove = dialog.addButton("Delete entry", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() == remove:
+            self.worker.submit("delete_entry", (record["id"], entry["id"]))
+
     def release_entry_editor(self) -> None:
         self.entry_editor = None
 
@@ -1123,10 +1171,16 @@ class Window(QMainWindow):
     def manual_edit_saved(self, record: dict, entry_id: str) -> None:
         if self.entry_editor:
             self.entry_editor.accept()
+        self.refresh_after_entry_change(record, "Encounter edited")
+        self.select_timeline_entry(entry_id)
+
+    def manual_entry_deleted(self, record: dict) -> None:
+        self.refresh_after_entry_change(record, "Entry deleted")
+
+    def refresh_after_entry_change(self, record: dict, status: str) -> None:
         if self.timeline_override and self.timeline_override["id"] == record["id"]:
             self.timeline_override = record
         self.update_timeline()
-        self.select_timeline_entry(entry_id)
         self.tick()
         selected = self.saved.currentItem()
         if selected and selected.data(Qt.ItemDataRole.UserRole) == record["id"]:
@@ -1135,13 +1189,13 @@ class Window(QMainWindow):
             self.latest_path = None
             self.preview_request = None
             self.preview_image = None
-            self.preview.setText("Generate a new handover to include the edited entry.")
+            self.preview.setText("Generate a new handover to reflect the change.")
             self.report_tabs.setTabEnabled(1, False)
             self.report_pages = self.report_index = 0
             self.update_report_paging()
             for button in (self.reports_open, self.reports_print, self.report_data):
                 button.setEnabled(False)
-            self.report_status.setText("Encounter edited. Generate a new handover.")
+            self.report_status.setText(f"{status}. Generate a new handover.")
 
     def update_records(self, incoming) -> None:
         if isinstance(incoming, list):
