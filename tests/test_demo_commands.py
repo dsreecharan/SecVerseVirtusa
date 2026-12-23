@@ -88,3 +88,25 @@ def test_whisper_filler_variants_and_manual_edit(tmp_path):
     assert new["verification"] == "confirmed"
     assert new["clinical_time"] == "14:15"
     assert "Splint application" in encounters.handle("What findings have we confirmed?").text
+
+
+def test_windows_audio_devices_filters_non_wasapi_and_virtual_extras(monkeypatch):
+    import sounddevice as sd
+    from app.audio.capture import windows_audio_devices
+
+    monkeypatch.setattr(sd, "query_hostapis", lambda: [
+        {"name": "MME", "default_input_device": 0, "default_output_device": 1},
+        {"name": "Windows WASAPI", "default_input_device": 3, "default_output_device": 4},
+        {"name": "Windows WDM-KS", "default_input_device": 5, "default_output_device": 6},
+    ])
+    monkeypatch.setattr(sd, "query_devices", lambda: [
+        {"name": "Microsoft Sound Mapper - Input", "hostapi": 0, "max_input_channels": 2, "max_output_channels": 0},
+        {"name": "Speakers (Realtek)", "hostapi": 0, "max_input_channels": 0, "max_output_channels": 2},
+        {"name": "Stereo Mix (Realtek)", "hostapi": 1, "max_input_channels": 2, "max_output_channels": 0},
+        {"name": "Headset (OnePlus Nord Buds 3r)", "hostapi": 1, "max_input_channels": 1, "max_output_channels": 0},
+        {"name": "Headphones (OnePlus Nord Buds 3r)", "hostapi": 1, "max_input_channels": 0, "max_output_channels": 2},
+        {"name": "PC Speaker (Realtek SST)", "hostapi": 2, "max_input_channels": 1, "max_output_channels": 2},
+    ])
+    inputs, outputs = windows_audio_devices()
+    assert inputs == [{"index": 3, "name": "Headset (OnePlus Nord Buds 3r)", "api": "Windows WASAPI", "default": True}]
+    assert outputs == [{"index": 4, "name": "Headphones (OnePlus Nord Buds 3r)", "api": "Windows WASAPI", "default": True}]

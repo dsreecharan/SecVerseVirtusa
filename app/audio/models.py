@@ -111,10 +111,24 @@ class Piper:
             self.voice.synthesize_wav(text, wav)
         return output.getvalue()
 
-    def speak(self, text: str) -> None:
+    def speak(self, text: str, device: int | None = None) -> None:
+        wav_bytes = self.reply_wave_bytes(text)
+        if device is not None:
+            import sounddevice as sd
+
+            try:
+                with wave.open(io.BytesIO(wav_bytes), "rb") as wav:
+                    rate = wav.getframerate()
+                    pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+                host = sd.query_hostapis(sd.query_devices(device, "output")["hostapi"])["name"]
+                extras = {"extra_settings": sd.WasapiSettings(auto_convert=True)} if "WASAPI" in host else {}
+                sd.play(pcm, samplerate=rate, device=device, blocking=True, **extras)
+                return
+            except (sd.PortAudioError, ValueError, OSError):
+                pass
         import winsound
 
-        winsound.PlaySound(self.reply_wave_bytes(text), winsound.SND_MEMORY)
+        winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
 
     def reply_wave_bytes(self, text: str) -> bytes:
         from app.audio.readback import speech_form

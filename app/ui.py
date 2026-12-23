@@ -576,8 +576,13 @@ class Window(QMainWindow):
         self.inputs = QComboBox()
         self.inputs.addItem("Default Windows input", None)
         self.inputs.currentIndexChanged.connect(lambda: self.worker.submit("microphone", self.inputs.currentData()))
+        self.outputs = QComboBox()
+        self.outputs.addItem("Default Windows output", None)
+        self.outputs.currentIndexChanged.connect(lambda: self.worker.submit("speaker", self.outputs.currentData()))
+        self.refresh_devices_btn = self.button("Refresh Windows audio devices", lambda: self.worker.submit("diagnostics"))
         for i, (name, value) in enumerate((
-            ("Microphone", self.inputs), ("Voice capture", self.mic_enabled),
+            ("Microphone", self.inputs), ("Speaker output", self.outputs), ("Audio devices", self.refresh_devices_btn),
+            ("Voice capture", self.mic_enabled),
             ("Wake phrase", label(self.settings.wake_phrase)), ("Model directory", label(str(self.settings.models))),
             ("Data directory", label(str(self.settings.data))),
             ("Audio retention", label("Disabled. Captured audio is processed in memory.")),
@@ -1041,11 +1046,23 @@ class Window(QMainWindow):
         if self.current:
             self.worker.submit("simulator", not self.current["simulator_connected"])
 
+    @staticmethod
+    def _populate_audio_combo(combo: QComboBox, default_label: str, devices: list[dict]) -> None:
+        selected = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(default_label, None)
+        for device in devices:
+            tag = "  •  System default" if device.get("default") else ""
+            combo.addItem(f"{device['name']}{tag}", device["index"])
+        idx = combo.findData(selected)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
+
     def update_diagnostics(self, payload: dict) -> None:
         self.details.setPlainText(json.dumps(payload, indent=2, ensure_ascii=False))
-        if self.inputs.count() == 1:
-            for device in payload.get("audio_inputs", []):
-                self.inputs.addItem(f"{device['name']}  •  {device['api']}", device["index"])
+        self._populate_audio_combo(self.inputs, "Default Windows input", payload.get("audio_inputs", []))
+        self._populate_audio_combo(self.outputs, "Default Windows output", payload.get("audio_outputs", []))
 
     def export_current(self) -> None:
         selected = self.saved.currentItem()

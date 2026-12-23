@@ -11,6 +11,7 @@ class Settings:
     models: Path
     data: Path
     microphone: int | None = None
+    speaker: int | None = None
     asr_device: str = "auto"
     compute: str = "int8_float16"
     wake_model: str = "hey_jarvis_v0.1.onnx"

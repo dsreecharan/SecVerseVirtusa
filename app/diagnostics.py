@@ -28,7 +28,8 @@ def block_python_network() -> None:
 
 def machine() -> dict:
     import psutil
-    import sounddevice as sd
+
+    from app.audio.capture import windows_audio_devices
 
     gpu = ""
     try:
@@ -39,6 +40,7 @@ def machine() -> dict:
         gpu = process.stdout.strip()
     except (OSError, subprocess.SubprocessError) as error:
         gpu = f"Unavailable ({type(error).__name__})"
+    audio_inputs, audio_outputs = windows_audio_devices()
     return {
         "windows": platform.platform(),
         "python": sys.version.split()[0],
@@ -46,9 +48,8 @@ def machine() -> dict:
         "ram_total_mib": psutil.virtual_memory().total // 2**20,
         "ram_used_mib": psutil.virtual_memory().used // 2**20,
         "gpu_driver_compute_vram_total_vram_used_temp": gpu,
-        "audio_inputs": [{"index": i, "name": device["name"],
-                          "api": sd.query_hostapis(device["hostapi"])["name"]}
-                         for i, device in enumerate(sd.query_devices()) if device["max_input_channels"]],
+        "audio_inputs": audio_inputs,
+        "audio_outputs": audio_outputs,
     }
 
 

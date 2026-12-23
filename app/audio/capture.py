@@ -13,6 +13,29 @@ from app.audio.models import RATE, Silero
 from app.storage import utc_now
 
 CHUNK = 1280
+EXCLUDED_AUDIO_NAMES = ("stereo mix", "microsoft sound mapper", "primary sound", "pc speaker")
+
+
+def windows_audio_devices() -> tuple[list[dict], list[dict]]:
+    """Return active Windows WASAPI microphone inputs and speaker outputs without virtual duplicates."""
+    apis = {index: info for index, info in enumerate(sd.query_hostapis())}
+    wasapi = next(((idx, info) for idx, info in apis.items() if "WASAPI" in info["name"]), None)
+    target_idx, target_api = wasapi if wasapi else (0, apis[0])
+    default_in = target_api.get("default_input_device", -1)
+    default_out = target_api.get("default_output_device", -1)
+    inputs, outputs = [], []
+    for index, device in enumerate(sd.query_devices()):
+        if device["hostapi"] != target_idx:
+            continue
+        name = str(device["name"]).strip()
+        if any(token in name.casefold() for token in EXCLUDED_AUDIO_NAMES):
+            continue
+        entry = {"index": index, "name": name, "api": target_api["name"]}
+        if device["max_input_channels"] > 0:
+            inputs.append({**entry, "default": index == default_in})
+        if device["max_output_channels"] > 0:
+            outputs.append({**entry, "default": index == default_out})
+    return inputs, outputs
 
 
 @dataclass(frozen=True)

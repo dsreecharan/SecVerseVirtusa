@@ -99,6 +99,8 @@ class Worker(QThread):
                 self.settings = replace(self.settings, microphone=value)
                 self.close_capture()
                 self.mic_retry_at = 0
+            elif operation == "speaker":
+                self.settings = replace(self.settings, speaker=value)
             elif operation == "toggle_mic":
                 self.listen = bool(value)
                 if not self.listen:
@@ -337,7 +339,7 @@ class Worker(QThread):
         self.repeat_after_loss = False
         self.state.emit("Speaking · microphone paused")
         try:
-            self.service.piper.speak(text)
+            self.service.piper.speak(text, device=self.settings.speaker)
             self.stop.wait(0.25)
             if review_target:
                 self.service.encounters.mark_readback_delivered(review_target)

@@ -18,6 +18,7 @@ def main() -> int:
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--compute", choices=("float16", "int8_float16"), default=Settings.local().compute)
     parser.add_argument("--microphone", type=int)
+    parser.add_argument("--speaker", type=int)
     parser.add_argument("--wake-model", default="hey_jarvis_v0.1.onnx")
     parser.add_argument("--wake-phrase", default="Hey Jarvis")
     parser.add_argument("--follow-up-seconds", type=float, default=12, help="Idle time for standby follow-up")
@@ -39,7 +40,7 @@ def main() -> int:
             args.follow_up_seconds, args.encounter_listen_seconds, args.simulator_interval)):
         parser.error("Listening durations and the simulator interval must be between 1 and 1800 seconds.")
     settings = replace(Settings.local(), asr_device=args.device, compute=args.compute, microphone=args.microphone,
-                       wake_model=args.wake_model, wake_phrase=args.wake_phrase,
+                       speaker=args.speaker, wake_model=args.wake_model, wake_phrase=args.wake_phrase,
                        follow_up_seconds=args.follow_up_seconds, encounter_listen_seconds=args.encounter_listen_seconds,
                        simulator_scenario=args.simulator_scenario, simulator_interval_seconds=args.simulator_interval)
     if args.prune_exports_after_days is not None:
