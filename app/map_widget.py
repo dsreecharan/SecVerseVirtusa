@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from app.dispatch import DEFAULT_CENTER, DispatchCenter
 from app.map_services import (
@@ -58,7 +58,8 @@ class LiveMapWidget(QWidget):
         self._drag_origin: QPointF | None = None
         self._drag_moved = False
 
-        self.setMinimumHeight(310)
+        self.setMinimumHeight(210)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
         self.setStyleSheet(OVERLAY_STYLE)
         self.setAccessibleName("Google Maps style live emergency dispatch map")
@@ -238,7 +239,7 @@ class LiveMapWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        bg = QColor("#E5E9EC" if self.style_key in {"street", "bhuvan"} else "#0D1826")
+        bg = QColor("#E5E9EC" if self.style_key in {"street", "osm", "bhuvan"} else "#0D1826")
         painter.fillRect(self.rect(), bg)
 
         self._draw_tiles(painter)
@@ -270,7 +271,7 @@ class LiveMapWidget(QWidget):
                 if pix:
                     painter.drawPixmap(int(sx), int(sy), TILE_SIZE, TILE_SIZE, pix)
                 else:
-                    grid_col = QColor("#CBD5E1" if self.style_key in {"street", "bhuvan"} else "#1A2B3F")
+                    grid_col = QColor("#CBD5E1" if self.style_key in {"street", "osm", "bhuvan"} else "#1A2B3F")
                     painter.setPen(grid_col)
                     painter.drawRect(int(sx), int(sy), TILE_SIZE, TILE_SIZE)
 
@@ -388,7 +389,7 @@ class LiveMapWidget(QWidget):
             self._draw_pill_label(painter, pt.x() + 12, pt.y() + 2, f"{unit.unit_id} · {round(unit.speed_kmh)} km/h", color)
 
     def _draw_hud(self, painter: QPainter) -> None:
-        text = f"Zoom {self.zoom}  •  © ISRO Bhuvan · OpenStreetMap · CARTO · Esri  •  SIMULATED CAD"
+        text = f"Zoom {self.zoom}  •  © Esri · OpenStreetMap · ISRO Bhuvan  •  SIMULATED CAD"
         painter.setFont(QFont("Segoe UI", 8))
         w = painter.fontMetrics().horizontalAdvance(text) + 16
         rect = QRectF(self.width() - w - 10, 10, w, 22)

@@ -79,6 +79,11 @@ def test_operator_dispatch_ui_page_renders_and_dispatches(tmp_path, monkeypatch)
     window = Window(replace(Settings.local(), data=tmp_path), listen=False, start_worker=False)
     try:
         assert not window.live_map_network
+        window.stack.setCurrentIndex(4)
+        window.show()
+        application.processEvents()
+        assert window.dispatch_map.geometry().bottom() <= window.dispatch_detail.geometry().top()
+        assert window.dispatch_detail.geometry().bottom() <= window.units_table.geometry().top()
         assert window.calls_table.rowCount() >= 4
         assert window.units_table.rowCount() == 5
         assert window.hospitals_table.rowCount() == 5
