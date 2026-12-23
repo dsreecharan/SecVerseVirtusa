@@ -9,9 +9,10 @@ from PySide6.QtCore import QPointF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QImage, QPageSize, QPainter, QPen, QPixmap
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
-    QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from app.dispatch import DispatchCenter
@@ -326,8 +327,21 @@ class Window(QMainWindow):
 
     def build_overview(self) -> None:
         layout = self.page()
-        self.guidance = label(f'Say “{self.settings.wake_phrase}, start a new encounter” to begin.', "Accent")
+        self.guidance = label(f'Say “{self.settings.wake_phrase}, start a new encounter” or use manual controls below.', "Accent")
         layout.addWidget(self.guidance)
+        controls = QHBoxLayout()
+        self.start_encounter_btn = self.button("Start new encounter", lambda: self.submit_manual("start a new encounter"), True)
+        self.pause_encounter_btn = self.button("Pause", self.toggle_pause_encounter)
+        self.summary_btn = self.button("Patient summary", lambda: self.submit_manual("give me a patient summary"))
+        self.close_encounter_btn = self.button("Close encounter", self.handle_close_button)
+        self.cancel_close_btn = self.button("Cancel close", lambda: self.submit_manual("cancel close"))
+        self.cancel_close_btn.hide()
+        for btn in (self.start_encounter_btn, self.pause_encounter_btn, self.summary_btn,
+                    self.close_encounter_btn, self.cancel_close_btn):
+            btn.setEnabled(False)
+            controls.addWidget(btn)
+        controls.addStretch()
+        layout.addLayout(controls)
         row = QHBoxLayout()
         for name, title, value in (("encounter", "Active encounter", "No open encounter"),
                                    ("pending", "Awaiting verification", "0"),
@@ -348,8 +362,21 @@ class Window(QMainWindow):
         layout.addWidget(self.timeline_status)
         self.timeline = table(("Clinical time", "Type", "Documentation", "Verification"), 2)
         layout.addWidget(self.timeline, 1)
+        actions = QHBoxLayout()
         self.evidence_toggle = QPushButton("Show raw evidence")
         self.evidence_toggle.setCheckable(True)
+        self.timeline_read_btn = self.button("Read back", lambda: self.review_selected("read", True))
+        self.timeline_confirm_btn = self.button("Confirm", lambda: self.review_selected("confirm", False), True)
+        self.timeline_reject_btn = self.button("Reject", lambda: self.review_selected("reject", False))
+        self.timeline_defer_btn = self.button("Skip / Defer", lambda: self.review_selected("defer", False))
+        self.timeline_edit_btn = self.button("Edit entry", self.edit_selected_entry)
+        actions.addWidget(self.evidence_toggle)
+        actions.addStretch()
+        for btn in (self.timeline_read_btn, self.timeline_confirm_btn, self.timeline_reject_btn,
+                    self.timeline_defer_btn, self.timeline_edit_btn):
+            btn.setEnabled(False)
+            actions.addWidget(btn)
+        layout.addLayout(actions)
         self.evidence_panel = QPlainTextEdit()
         self.evidence_panel.setReadOnly(True)
         self.evidence_panel.setMaximumHeight(210)
@@ -357,7 +384,6 @@ class Window(QMainWindow):
         self.evidence_panel.hide()
         self.evidence_toggle.toggled.connect(self.evidence_panel.setVisible)
         self.timeline.itemSelectionChanged.connect(self.inspect_event)
-        layout.addWidget(self.evidence_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.evidence_panel)
 
     def build_voice(self, demonstration: bool) -> None:
@@ -371,11 +397,23 @@ class Window(QMainWindow):
         self.meter.setTextVisible(False)
         toolbar.addWidget(self.meter, 1)
         layout.addLayout(toolbar)
+        manual_bar = QHBoxLayout()
+        self.manual_input = QLineEdit()
+        self.manual_input.setPlaceholderText(
+            "Type a command or clinical note (e.g., 'Please open a fresh patient chart', 'Incident. Patient fell...') and press Enter"
+        )
+        self.manual_input.returnPressed.connect(self.send_manual_input)
+        self.manual_send_btn = self.button("Send", self.send_manual_input, True)
+        self.manual_send_btn.setEnabled(False)
+        manual_bar.addWidget(self.manual_input, 1)
+        manual_bar.addWidget(self.manual_send_btn)
         if demonstration:
-            self.demo = QLineEdit()
-            self.demo.setPlaceholderText("Synthetic sample to synthesize and transcribe")
-            self.demo.returnPressed.connect(lambda: self.worker.submit("sample", self.demo.text()))
-            layout.addWidget(self.demo)
+            self.tts_sample_btn = self.button(
+                "Speak & transcribe", lambda: self.worker.submit("sample", self.manual_input.text())
+            )
+            self.tts_sample_btn.setEnabled(False)
+            manual_bar.addWidget(self.tts_sample_btn)
+        layout.addLayout(manual_bar)
         layout.addWidget(label("Live transcription", "Section"))
         self.voice_log = QPlainTextEdit()
         self.voice_log.setReadOnly(True)
@@ -571,6 +609,10 @@ class Window(QMainWindow):
         self.arm_button.setEnabled(self.mic_enabled.isChecked())
         self.mic_enabled.toggled.connect(self.arm_button.setEnabled)
         self.refresh.setEnabled(True)
+        self.manual_send_btn.setEnabled(True)
+        if hasattr(self, "tts_sample_btn"):
+            self.tts_sample_btn.setEnabled(True)
+        self._refresh_manual_controls()
         if detail["fallback"]:
             self.show_problem("Whisper started on CPU after a CUDA failure. " + detail["fallback"])
 
@@ -673,8 +715,80 @@ class Window(QMainWindow):
         ]
         fill_table(self.documented_vitals, list(reversed(vital_rows)))
         fill_table(self.device_history, list(reversed(history)))
+        self._refresh_manual_controls()
         self.update_trace()
         self.tick()
+
+    def _refresh_manual_controls(self) -> None:
+        ready = hasattr(self.worker, "service") or self.refresh.isEnabled()
+        record = self.current
+        open_enc = bool(record and record["status"] != "closed")
+        paused = bool(record and record["status"] == "paused")
+        closing = bool(record and record.get("close_requested"))
+        events = record["events"] if record else []
+        has_pending = any(item["verification"] in PENDING for item in events)
+        self.start_encounter_btn.setEnabled(ready and not open_enc)
+        self.pause_encounter_btn.setEnabled(ready and open_enc and not closing)
+        self.pause_encounter_btn.setText("Resume" if paused else "Pause")
+        self.summary_btn.setEnabled(ready and open_enc)
+        self.close_encounter_btn.setEnabled(ready and open_enc)
+        self.close_encounter_btn.setText("Confirm close" if closing else "Close encounter")
+        self.cancel_close_btn.setVisible(closing)
+        self.cancel_close_btn.setEnabled(ready and closing)
+        for btn in (self.timeline_read_btn, self.timeline_confirm_btn, self.timeline_reject_btn, self.timeline_defer_btn):
+            btn.setEnabled(ready and open_enc and has_pending)
+        selected_row = self.timeline.item(self.timeline.currentRow(), 0)
+        selected_id = selected_row.data(Qt.ItemDataRole.UserRole) if selected_row and self.timeline.selectedItems() else None
+        editable = any(
+            item["id"] == selected_id and item["verification"] not in {"rejected", "superseded"}
+            for item in events if item["kind"] != "device"
+        )
+        self.timeline_edit_btn.setEnabled(ready and open_enc and editable)
+
+    def submit_manual(self, text: str) -> None:
+        if text.strip():
+            self.worker.submit("manual_text", text.strip())
+
+    def send_manual_input(self) -> None:
+        text = self.manual_input.text().strip()
+        if text:
+            self.manual_input.clear()
+            self.submit_manual(text)
+
+    def toggle_pause_encounter(self) -> None:
+        paused = bool(self.current and self.current["status"] == "paused")
+        self.submit_manual("resume documentation" if paused else "pause documentation")
+
+    def handle_close_button(self) -> None:
+        closing = bool(self.current and self.current.get("close_requested"))
+        self.submit_manual("confirm close" if closing else "close encounter")
+
+    def review_selected(self, intent: str, speak_reply: bool) -> None:
+        selected = self.timeline.item(self.timeline.currentRow(), 0)
+        event_id = selected.data(Qt.ItemDataRole.UserRole) if selected and self.timeline.selectedItems() else None
+        self.worker.submit("manual_review", (event_id, intent, speak_reply))
+
+    def edit_selected_entry(self) -> None:
+        selected = self.timeline.item(self.timeline.currentRow(), 0)
+        event_id = selected.data(Qt.ItemDataRole.UserRole) if selected and self.timeline.selectedItems() else None
+        record = self.current or {}
+        event = next((item for item in record.get("events", []) if item["id"] == event_id), None)
+        if not event:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Edit clinical entry")
+        form = QFormLayout(dialog)
+        text_input = QLineEdit(event["text"])
+        time_input = QLineEdit(event.get("clinical_time") or "")
+        time_input.setPlaceholderText("HH:MM (leave blank to keep existing)")
+        form.addRow("Statement", text_input)
+        form.addRow("Clinical time", time_input)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.worker.submit("manual_edit", (event["id"], text_input.text(), time_input.text()))
 
     def inspect_event(self) -> None:
         selected = self.timeline.item(self.timeline.currentRow(), 0)
@@ -693,6 +807,7 @@ class Window(QMainWindow):
                                                      "documentation_quality", "verification")},
         }
         self.evidence_panel.setPlainText(json.dumps(evidence, indent=2, ensure_ascii=False))
+        self._refresh_manual_controls()
 
     def toggle_cad_feed(self) -> None:
         self.dispatch.running = not self.dispatch.running

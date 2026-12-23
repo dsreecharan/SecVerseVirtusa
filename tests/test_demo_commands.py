@@ -64,5 +64,27 @@ def test_screenshot_demo_command_flow_and_ui(tmp_path, monkeypatch):
         assert window.documented_vitals.rowCount() == 1
         assert "102 beats per minute" in window.documented_vitals.item(0, 2).text()
         assert window.documented_vitals.item(0, 4).text() == "Confirmed"
+        assert window.start_encounter_btn.text() == "Start new encounter"
+        assert window.manual_input is not None
+        assert window.timeline_confirm_btn.text() == "Confirm"
+        assert window.timeline_edit_btn.text() == "Edit entry"
     finally:
         window.close()
+
+
+def test_whisper_filler_variants_and_manual_edit(tmp_path):
+    encounters = Encounters(Store(tmp_path), lambda _: [])
+    assert encounters.handle("Hey Jarvis, please open a fresh patient chart.").text == "New synthetic patient encounter started."
+    encounters.handle("At 14 10, a splint was applied.")
+    assert encounters.handle("Okay, yes, that's right.").text == "Entry confirmed."
+    splint = encounters.active()["events"][-1]
+    assert splint["clinical_time"] == "14:10"
+
+    edited = encounters.manual_edit(splint["id"], "At 14:15, traction splint applied.", "14:15")
+    assert "Manual edit saved as pending." in edited.text
+    assert encounters.manual_review(None, "confirm").text == "Entry confirmed."
+    old, new = encounters.active()["events"]
+    assert old["verification"] == "superseded"
+    assert new["verification"] == "confirmed"
+    assert new["clinical_time"] == "14:15"
+    assert "Splint application" in encounters.handle("What findings have we confirmed?").text

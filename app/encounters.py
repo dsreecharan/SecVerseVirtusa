@@ -19,29 +19,32 @@ ALIASES = {
               "begin encounter", "begin patient documentation", "start a patient record", "begin documentation",
               "open a fresh patient chart", "open fresh patient chart", "open a new patient chart",
               "open new patient chart", "open a patient chart", "open patient chart", "open a fresh chart",
-              "create a new encounter", "create new encounter"},
-    "pause": {"pause documentation", "pause encounter"},
-    "resume": {"resume documentation", "resume encounter"},
+              "open fresh chart", "open new chart", "open chart", "new encounter", "new patient chart",
+              "start a fresh patient chart", "create a new encounter", "create new encounter"},
+    "pause": {"pause documentation", "pause encounter", "pause"},
+    "resume": {"resume documentation", "resume encounter", "resume"},
     "read": {"read back pending entries", "read back pending entry", "readback pending entries",
-             "readback pending entry", "repeat the last entry", "repeat last entry"},
+             "readback pending entry", "read back", "readback", "repeat the last entry", "repeat last entry"},
     "read_medication": {"read back the medication", "readback the medication"},
-    "confirm": {"confirm", "confirm that entry", "confirm the entry", "confirm entry", "that's correct",
-                "thats correct", "that is correct", "yes that's correct", "yes thats correct",
-                "yes that is correct", "yes confirm", "yes confirm that", "yes confirm that entry",
-                "yes confirm the entry"},
-    "reject": {"reject", "reject that entry", "reject the entry", "reject entry"},
-    "defer": {"skip this clarification", "defer clarification", "skip entry", "leave that pending"},
+    "confirm": {"confirm", "confirm that", "confirm it", "confirm that entry", "confirm the entry", "confirm entry",
+                "confirmed", "that's correct", "thats correct", "that is correct", "that's right", "thats right",
+                "that is right", "yes", "yeah", "approve", "approve that", "looks good"},
+    "reject": {"reject", "reject that", "reject that entry", "reject the entry", "reject entry",
+               "cancel entry", "discard", "discard that"},
+    "defer": {"skip this clarification", "defer clarification", "skip entry", "skip", "skip that",
+              "defer", "defer that", "leave that pending"},
     "correct": {"correct the last medication entry", "correct last medication entry", "correct that medication"},
     "correct_vital": {"correct the last vital sign", "correct that vital sign", "correct the measurement", "change the last reading"},
     "correct_procedure": {"correct the last procedure", "correct that procedure"},
     "correct_focus": {"no correct that", "correct that", "correct the last entry"},
     "summary": {"summarize the patient", "summarize patient", "summarise patient", "patient summary", "prepare handover",
                 "give me the patient summary", "give me the patient's summary", "give me a patient summary",
-                "give me the summary", "give me a summary", "prepare the handover",
-                "what findings have we confirmed", "what have we confirmed", "confirmed findings"},
-    "close": {"close encounter", "close the encounter", "end encounter", "finish encounter", "finish the encounter"},
-    "close_confirm": {"confirm close", "confirm encounter closure", "confirm close encounter"},
-    "cancel_close": {"cancel close", "cancel encounter closure"},
+                "give me the summary", "give me a summary", "summary", "summarize", "read summary",
+                "prepare the handover", "what findings have we confirmed", "what have we confirmed", "confirmed findings"},
+    "close": {"close encounter", "close the encounter", "end encounter", "end the encounter",
+              "finish encounter", "finish the encounter", "close patient chart", "close the chart"},
+    "close_confirm": {"confirm close", "confirm encounter closure", "confirm close encounter", "close confirm"},
+    "cancel_close": {"cancel close", "cancel encounter closure", "keep open"},
     "report": {"generate clinical report", "generate the clinical report", "generate report", "export handover"},
     "print": {"print clinical report", "print the clinical report", "print report"},
     "connect": {"connect simulator", "connect the simulator", "connect simulated monitor", "start simulated monitor",
@@ -64,16 +67,34 @@ class Reply:
     review_target: tuple[str, int] | None = None
 
 
+FILLERS = ("hey jarvis ", "jarvis ", "please ", "okay ", "ok ", "yes ", "yeah ", "uh ", "um ")
+
+
 def parse_intent(text: str) -> str | None:
-    normalized = re.sub(r"[^\w\s']", "", text.casefold().replace("’", "'")).strip()
-    normalized = " ".join(normalized.removeprefix("please ").removesuffix(" please").split())
-    if normalized in SLOT_LABELS:
-        return "dictation_prompt"
-    if re.fullmatch(r"(?:readback|readvac|read back) pending entr(?:y|ies)", normalized):
-        return "read"
-    if re.fullmatch(r"the previous (?:blood pressure|heart rate|oxygen saturation) reading was incorrect", normalized):
-        return "correct_named_vital"
-    return INTENT_BY_FORM.get(normalized)
+    normalized = re.sub(r"[^\w\s']", " ", text.casefold().replace("’", "'"))
+    normalized = " ".join(normalized.split()).removesuffix(" please").strip()
+    candidates = [normalized]
+    stripped = normalized
+    for _ in range(3):
+        changed = False
+        for prefix in FILLERS:
+            if stripped.startswith(prefix):
+                stripped = stripped[len(prefix):].strip()
+                candidates.append(stripped)
+                changed = True
+                break
+        if not changed:
+            break
+    for candidate in candidates:
+        if candidate in SLOT_LABELS:
+            return "dictation_prompt"
+        if re.fullmatch(r"(?:readback|readvac|read back) pending entr(?:y|ies)", candidate):
+            return "read"
+        if re.fullmatch(r"the previous (?:blood pressure|heart rate|oxygen saturation) reading was incorrect", candidate):
+            return "correct_named_vital"
+        if intent := INTENT_BY_FORM.get(candidate):
+            return intent
+    return None
 
 
 def describe(event: dict) -> str:
@@ -432,6 +453,46 @@ class Encounters:
         associated = [{**row, "simulation": {**row["simulation"], "encounter_id": current["id"]}} for row in rows]
         current["events"].extend(associated)
         self.store.save(current, "simulated_measurements", {"entries": associated})
+
+    def manual_review(self, event_id: str | None, intent: str) -> Reply:
+        current = self.active()
+        if not current:
+            return Reply("Say start a new encounter to begin.")
+        if event_id and any(item["id"] == event_id and item["verification"] in PENDING for item in current["events"]):
+            current["focus"] = event_id
+        return self.review(current, intent, {"source": "manual", "captured_at": utc_now()})
+
+    def manual_edit(self, event_id: str, new_text: str, clinical_time_text: str = "") -> Reply:
+        current = self.active()
+        if not current:
+            return Reply("No open encounter is active.")
+        original = next((item for item in usable(current["events"]) if item["id"] == event_id), None)
+        if not original:
+            return Reply("Selected entry cannot be edited.")
+        text = new_text.strip() or original["text"]
+        replacement = deepcopy(original)
+        supersedes = (original["supersedes"] if original.get("supersedes") and original["verification"] in PENDING
+                      else original["id"])
+        if supersedes != original["id"]:
+            original["verification"] = "superseded"
+        replacement.update(
+            id=str(uuid4()), created_at=utc_now(), verification="pending", confirmed_at=None,
+            extraction_method="manual edit", supersedes=supersedes, replaces_draft=original["id"],
+            version=original["version"] + 1, text=text, corrected_at=None,
+        )
+        if original["kind"] == "observation" and original["extraction_method"] == "verbatim observation":
+            replacement["label"] = text.rstrip(".")
+        if clinical_time_text.strip():
+            clock = stated_time("at " + clinical_time_text.strip())
+            if not clock.get("clinical_time"):
+                return Reply("Clinical time must be HH:MM (e.g., 14:10).")
+            replacement.update(clock)
+        replacement["relationships"] = []
+        relate(replacement, "corrects", original)
+        current["events"].append(replacement)
+        current["focus"] = replacement["id"]
+        self.store.save(current, "manual_edit_recorded", {"replacement": replacement, "original_id": original["id"]})
+        return Reply("Manual edit saved as pending. " + describe(replacement), review_target=self.target(replacement))
 
     def log_audio_failure(self, reason: str) -> None:
         current = self.active()

@@ -133,6 +133,16 @@ class Worker(QThread):
                 from app.storage import utc_now
 
                 self.process(Utterance(self.service.piper.sample(value), utc_now()), "synthetic_audio")
+            elif operation == "manual_text":
+                self._run_manual_text(str(value or ""))
+            elif operation == "manual_review":
+                event_id, intent, speak_reply = value
+                reply = self.service.encounters.manual_review(event_id, intent)
+                self.speak(reply.text, play=bool(speak_reply), review_target=reply.review_target)
+            elif operation == "manual_edit":
+                event_id, new_text, new_time = value
+                reply = self.service.encounters.manual_edit(event_id, new_text, new_time)
+                self.speak(reply.text, play=False, review_target=reply.review_target)
             self.publish()
         except Exception as error:
             self.problem.emit(f"{type(error).__name__}: {error}")
@@ -200,24 +210,50 @@ class Worker(QThread):
         if self.capture.take_loss():
             self.input_loss("microphone buffer overflow")
             return
-        frame = self.capture.next(0.08)
-        if frame is None:
-            return
-        if frame.gap:
-            self.input_loss("discontinuous audio frames")
-            return
-        self.level.emit(min(100, int(np.sqrt(np.mean(frame.pcm.astype(np.float32) ** 2)) / 100)))
-        if self.listening_until:
-            if now > self.listening_until and not self.segmenter.started:
-                self.standby()
-            else:
-                utterance = self.segmenter.feed(frame)
-                if utterance is not None:
-                    self.process(utterance)
+        for _ in range(4):
+            frame = self.capture.next(0.04)
+            if frame is None:
                 return
-        if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
-            self.arm()
-            self.segmenter.feed(frame)
+            if frame.gap:
+                self.input_loss("discontinuous audio frames")
+                return
+            self.level.emit(min(100, int(np.sqrt(np.mean(frame.pcm.astype(np.float32) ** 2)) / 100)))
+            if self.listening_until:
+                if now > self.listening_until and not self.segmenter.started:
+                    self.standby()
+                else:
+                    utterance = self.segmenter.feed(frame)
+                    if utterance is not None:
+                        self.process(utterance)
+                        return
+                    if self.capture.frames.empty():
+                        return
+                    continue
+            if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
+                self.arm()
+                self.segmenter.feed(frame)
+            if self.capture.frames.empty():
+                return
+
+    def _run_manual_text(self, text: str) -> None:
+        from app.storage import utc_now
+
+        cleaned = text.strip()
+        if not cleaned:
+            return
+        source = {"source": "manual", "captured_at": utc_now(), "transcribed_at": utc_now()}
+        reply = self.service.encounters.handle(cleaned, source)
+        self.transcript.emit({"device": "manual / text", "elapsed_ms": 0, "text": cleaned})
+        if reply.operation in {"report", "print", "closed"}:
+            export = self.service.export()
+            self.report.emit(export)
+            if reply.operation == "print":
+                self.print_report.emit(str(export.folder / "handover.pdf"))
+                return
+            reply_text = f"{reply.text} Handover report generated. {export.status.replace('/', ', ')}."
+        else:
+            reply_text = reply.text
+        self.speak(reply_text, play=False, review_target=reply.review_target)
 
     def microphone_error(self, message: str) -> None:
         if message != self.last_problem:

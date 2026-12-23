@@ -12,6 +12,7 @@ DECIMAL = rf"(?:\d+(?:\.\d+)?|\.\d+|{CARDINAL}(?:[ -]+point(?:[ -]+(?:{NUMBER_WO
 NUMBER = rf"{DECIMAL}(?![\w]|\.\d)"
 TIME = re.compile(
     r"\bat\s+(?:(?P<hour>[01]?\d|2[0-3])[:.](?P<minute>[0-5]\d)|"
+    r"(?P<hour_sp>[01]?\d|2[0-3])\s+(?P<minute_sp>[0-5]\d)(?!\s*(?:mg|mcg|ml|g|bpm|%))|"
     r"(?P<compact>[01]\d|2[0-3])(?P<tail>[0-5]\d))(?:\s*(?P<meridiem>[ap]\.?m)\b)?(?!\d|\.\d)\b",
     re.I,
 )
@@ -73,8 +74,8 @@ def number(text: str, *, compact: bool = False) -> str | None:
 def stated_time(text: str, reference: dict | None = None) -> dict:
     match = TIME.search(text)
     if match:
-        hour = int(match["hour"] or match["compact"])
-        minute = int(match["minute"] or match["tail"])
+        hour = int(match["hour"] or match["hour_sp"] or match["compact"])
+        minute = int(match["minute"] or match["minute_sp"] or match["tail"])
         meridiem = match["meridiem"]
         if not meridiem or 1 <= hour <= 12:
             if meridiem:
