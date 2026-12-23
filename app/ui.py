@@ -17,14 +17,22 @@ from PySide6.QtWidgets import (
 
 from app.dispatch import DispatchCenter
 from app.encounters import PENDING, describe
+from app.exchange import (
+    RECEIVING_HOSPITALS,
+    ExchangeService,
+    create_jury_demo_encounters,
+    get_hospital,
+)
 from app.map_services import nominatim_search, osrm_driving_route, overpass_nearby_hospitals
 from app.map_widget import LiveMapWidget
 from app.reporting import clinical_clock, timeline_order
 from app.settings import Settings
+from app.storage import Store
 from app.worker import Worker
 
 PAGES = ("Overview", "Encounter timeline", "Voice intelligence", "Vitals & monitor",
-         "Operator dispatch", "Patient records", "Reports & export", "System diagnostics", "Settings")
+         "Operator dispatch", "Hospital exchange", "Patient records", "Reports & export",
+         "System diagnostics", "Settings")
 STYLE = """
 QWidget { background: #0E1722; color: #E2ECF5; font-family: 'Segoe UI'; font-size: 13.5px; }
 QLabel#Brand { color: #F4F9FD; font-size: 23px; font-weight: 700; letter-spacing: 0.3px; }
@@ -143,13 +151,14 @@ def fill_table(widget: QTableWidget, rows: list[tuple]) -> None:
         for j, value in enumerate(row):
             item = QTableWidgetItem(str(value))
             item.setToolTip(str(value))
-            if value in {"Confirmed", "SIMULATED", "Reviewed", "Available", "Open"}:
+            if value in {"Confirmed", "SIMULATED", "Reviewed", "Available", "Open", "Acknowledged", "Approved"}:
                 item.setForeground(QColor("#7FE5CE"))
-            elif value in {"Pending", "Deferred", "Unconfirmed", "Busy", "On Scene", "P2 Urgent", "Dispatched"}:
+            elif value in {"Pending", "Deferred", "Unconfirmed", "Busy", "On Scene", "P2 Urgent",
+                           "Dispatched", "Retry scheduled", "Requested"}:
                 item.setForeground(QColor("#FFC484"))
             elif value in {"P1 Critical", "Divert", "Queued"}:
                 item.setForeground(QColor("#FF8585"))
-            elif value in {"En Route", "Transporting"}:
+            elif value in {"En Route", "Transporting", "Uploaded to relay", "Retrieved by hospital"}:
                 item.setForeground(QColor("#7AB8FF"))
             widget.setItem(i, j, item)
     widget.setUpdatesEnabled(True)
@@ -280,6 +289,8 @@ class Window(QMainWindow):
         self.record_list = []
         self.latest_path = None
         self.dispatch = DispatchCenter.demo()
+        self.exchange = ExchangeService(Store(settings.data), settings.data)
+        self.selected_package_id: str | None = None
         self.selected_call_id = self.dispatch.calls[1].call_id
         self.selected_unit_id = self.dispatch.ambulances[0].unit_id
         self.selected_hospital_id = self.dispatch.hospitals[0].hospital_id
@@ -344,11 +355,13 @@ class Window(QMainWindow):
         self.build_voice(demonstration)
         self.build_monitor()
         self.build_dispatch()
+        self.build_exchange()
         self.build_records()
         self.build_reports()
         self.build_diagnostics()
         self.build_settings(listen)
         self.refresh_dispatch()
+        self.refresh_exchange()
         nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         nav.currentTextChanged.connect(self.heading.setText)
         nav.setCurrentRow(0)
@@ -581,6 +594,102 @@ class Window(QMainWindow):
         main_split.setStretchFactor(1, 2)
         main_split.setSizes([600, 370])
         layout.addWidget(main_split, 1)
+
+    def build_exchange(self) -> None:
+        layout = self.page()
+        flow = QFrame()
+        flow.setObjectName("Chip")
+        flow_row = QHBoxLayout(flow)
+        flow_row.setContentsMargins(13, 8, 13, 8)
+        self.exch_banner = label(
+            "Ambulance Encrypted Outbox  →  Local Relay (Simulated Consent)  →  Selected Receiving Hospital", "Accent"
+        )
+        flow_row.addWidget(self.exch_banner, 1)
+        self.exch_demo_btn = self.button("Create 2 jury demo encounters", self.create_demo_exchange_encounters)
+        flow_row.addWidget(self.exch_demo_btn)
+        layout.addWidget(flow)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        self.exch_encounter = QComboBox()
+        self.exch_hospital = QComboBox()
+        for hosp in RECEIVING_HOSPITALS:
+            self.exch_hospital.addItem(f"{hosp.name} ({hosp.system_name} · {hosp.badge})", hosp.hospital_id)
+        self.exch_send_btn = self.button("Queue & send to relay", self.queue_exchange_handover, True)
+        self.exch_offline_chk = QCheckBox("Relay offline")
+        self.exch_offline_chk.toggled.connect(self.toggle_relay_online)
+        self.exch_retry_btn = self.button("Retry pending", self.retry_exchange_outbox)
+        controls.addWidget(self.exch_encounter, 2)
+        controls.addWidget(self.exch_hospital, 2)
+        controls.addWidget(self.exch_send_btn)
+        controls.addWidget(self.exch_offline_chk)
+        controls.addWidget(self.exch_retry_btn)
+        layout.addLayout(controls)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
+
+        left_pane = QWidget()
+        left_col = QVBoxLayout(left_pane)
+        left_col.setContentsMargins(0, 0, 6, 0)
+        left_col.addWidget(label("Encrypted local outbox & delivery receipts", "Section"))
+        self.exch_table = table(
+            ("Pkg", "Ver", "Patient", "Hospital", "State", "Consent", "Relay Receipt", "Hospital Chart Ref"), 3
+        )
+        self.exch_table.itemSelectionChanged.connect(self.on_exchange_selected)
+        left_col.addWidget(self.exch_table, 1)
+        split.addWidget(left_pane)
+
+        right_pane = QWidget()
+        right_col = QVBoxLayout(right_pane)
+        right_col.setContentsMargins(6, 0, 0, 0)
+        right_col.setSpacing(10)
+
+        portal = QFrame()
+        portal.setObjectName("Card")
+        p_layout = QVBoxLayout(portal)
+        p_layout.setContentsMargins(14, 12, 14, 12)
+        p_layout.setSpacing(8)
+        p_layout.addWidget(label("Receiving hospital portal & consent simulator", "Caption"))
+        self.exch_portal_status = label("Select a queued handover package to inspect or simulate hospital pull.", "Accent")
+        p_layout.addWidget(self.exch_portal_status)
+
+        step_row = QHBoxLayout()
+        self.exch_req_btn = self.button("1. Hospital requests", self.exchange_request_pull)
+        self.exch_consent_btn = self.button("2. Approve consent", self.exchange_approve_consent)
+        self.exch_ack_btn = self.button("3. Retrieve & import / file", self.exchange_retrieve_and_ack, True)
+        for btn in (self.exch_req_btn, self.exch_consent_btn, self.exch_ack_btn):
+            btn.setEnabled(False)
+            step_row.addWidget(btn)
+        p_layout.addLayout(step_row)
+
+        ref_row = QHBoxLayout()
+        self.exch_manual_ref = QLineEdit()
+        self.exch_manual_ref.setPlaceholderText("Optional local hospital chart / PDF filing ref (e.g. HMIS-PDF-4029)")
+        self.exch_pdf_btn = self.button("Open handover PDF", self.open_exchange_pdf)
+        self.exch_pdf_btn.setEnabled(False)
+        ref_row.addWidget(self.exch_manual_ref, 1)
+        ref_row.addWidget(self.exch_pdf_btn)
+        p_layout.addLayout(ref_row)
+        right_col.addWidget(portal)
+
+        self.exch_tabs = QTabWidget()
+        self.exch_fhir_view = QPlainTextEdit()
+        self.exch_fhir_view.setReadOnly(True)
+        self.exch_fhir_view.setPlaceholderText("FHIR R4 Document Bundle (Composition first) will appear here.")
+        self.exch_tabs.addTab(self.exch_fhir_view, "FHIR R4 Document (Composition)")
+
+        self.exch_receipt_view = QPlainTextEdit()
+        self.exch_receipt_view.setReadOnly(True)
+        self.exch_receipt_view.setPlaceholderText("Hospital import summary, manual PDF receipt, and privacy audit.")
+        self.exch_tabs.addTab(self.exch_receipt_view, "Hospital Receipt & Privacy")
+        right_col.addWidget(self.exch_tabs, 1)
+        split.addWidget(right_pane)
+
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        split.setSizes([560, 420])
+        layout.addWidget(split, 1)
 
     def build_records(self) -> None:
         layout = self.page()
@@ -1070,6 +1179,163 @@ class Window(QMainWindow):
             self.dispatch_detail.setText("No active 911 calls in queue. Click 'Simulate 911 call' to test dispatch.")
         self.dispatch_map.set_state(self.dispatch, self.selected_call_id, self.selected_unit_id, self.selected_hospital_id)
 
+    def create_demo_exchange_encounters(self) -> None:
+        id1, id2 = create_jury_demo_encounters(self.exchange.store)
+        self.update_records(self.exchange.store.records())
+        idx = self.exch_encounter.findData(id1)
+        if idx >= 0:
+            self.exch_encounter.setCurrentIndex(idx)
+        self.exch_portal_status.setText(
+            f"Created 2 closed synthetic encounters ({id1[:8]}, {id2[:8]}). Queue one to FHIR hospital and one to PDF-only."
+        )
+
+    def toggle_relay_online(self, offline: bool) -> None:
+        self.exchange.relay_online = not offline
+        if not offline:
+            self.retry_exchange_outbox()
+
+    def queue_exchange_handover(self) -> None:
+        enc_id = self.exch_encounter.currentData()
+        hosp_id = self.exch_hospital.currentData()
+        if not enc_id or not hosp_id:
+            self.show_problem("Select or create an encounter before queueing a hospital handover.")
+            return
+        entry = self.exchange.queue_handover(enc_id, hosp_id)
+        self.selected_package_id = entry["package_id"]
+        self.refresh_exchange()
+
+    def retry_exchange_outbox(self) -> None:
+        self.exchange.retry_pending()
+        self.refresh_exchange()
+
+    def on_exchange_selected(self) -> None:
+        item = self.exch_table.item(self.exch_table.currentRow(), 0)
+        if item and self.exch_table.selectedItems():
+            self.selected_package_id = item.data(Qt.ItemDataRole.UserRole)
+            self._inspect_exchange_entry()
+
+    def exchange_request_pull(self) -> None:
+        if self.selected_package_id:
+            self.exchange.request_hospital_pull(self.selected_package_id)
+            self.refresh_exchange()
+
+    def exchange_approve_consent(self) -> None:
+        if self.selected_package_id:
+            self.exchange.approve_simulated_consent(self.selected_package_id)
+            self.refresh_exchange()
+
+    def exchange_retrieve_and_ack(self) -> None:
+        if not self.selected_package_id:
+            return
+        try:
+            entry, imported = self.exchange.hospital_retrieve_and_ack(
+                self.selected_package_id, self.exch_manual_ref.text().strip() or None
+            )
+            self.exch_manual_ref.clear()
+            self.refresh_exchange()
+            self.exch_receipt_view.setPlainText(
+                json.dumps(
+                    {
+                        "hospital_import_or_filing": imported,
+                        "receipt": {
+                            "delivery_state": entry["delivery_state"],
+                            "relay_receipt_id": entry["relay_receipt_id"],
+                            "hospital_chart_ref": entry["hospital_chart_ref"],
+                            "ack_mode": entry["ack_mode"],
+                            "ack_note": entry["ack_note"],
+                        },
+                        "privacy_boundary": "Raw audio, raw transcripts, encounter.json, and local audit stayed on ambulance.",
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+        except (PermissionError, ValueError, RuntimeError) as error:
+            self.show_problem(str(error))
+
+    def open_exchange_pdf(self) -> None:
+        if not self.selected_package_id:
+            return
+        import base64
+
+        entry = self.exchange.outbox.get_entry(self.selected_package_id)
+        out = self.settings.data / "relay_downloads" / f"handover-{entry['package_id'][:8]}-v{entry['version']}.pdf"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(base64.b64decode(entry["package"]["handover_pdf_b64"]))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+
+    def refresh_exchange(self) -> None:
+        entries = self.exchange.outbox.list_entries()
+        if entries and not any(e["package_id"] == self.selected_package_id for e in entries):
+            self.selected_package_id = entries[0]["package_id"]
+        state_labels = {
+            "queued": "Queued",
+            "retry_scheduled": "Retry scheduled",
+            "uploaded_to_relay": "Uploaded to relay",
+            "retrieved_by_hospital": "Retrieved by hospital",
+            "acknowledged": "Acknowledged",
+        }
+        consent_labels = {"pending_request": "Pending", "requested": "Requested", "approved": "Approved"}
+        self.exch_table.blockSignals(True)
+        fill_table(
+            self.exch_table,
+            [
+                (
+                    e["package_id"][:8],
+                    f"v{e['version']}",
+                    e["patient_id"],
+                    f"{e['hospital_name']} ({'FHIR' if e['hospital_readiness'] == 'fhir_ready' else 'PDF'})",
+                    state_labels.get(e["delivery_state"], e["delivery_state"]),
+                    consent_labels.get(e["consent_status"], e["consent_status"]),
+                    e.get("relay_receipt_id") or "—",
+                    e.get("hospital_chart_ref") or "—",
+                )
+                for e in entries
+            ],
+        )
+        self._sync_table_selection(self.exch_table, [e["package_id"] for e in entries], self.selected_package_id)
+        self._inspect_exchange_entry()
+
+    def _inspect_exchange_entry(self) -> None:
+        if not self.selected_package_id:
+            for btn in (self.exch_req_btn, self.exch_consent_btn, self.exch_ack_btn, self.exch_pdf_btn):
+                btn.setEnabled(False)
+            return
+        try:
+            entry = self.exchange.outbox.get_entry(self.selected_package_id)
+        except KeyError:
+            return
+        hosp = get_hospital(entry["hospital_id"])
+        uploaded = entry["delivery_state"] in {"uploaded_to_relay", "retrieved_by_hospital", "acknowledged"}
+        self.exch_req_btn.setEnabled(uploaded and entry["consent_status"] == "pending_request")
+        self.exch_consent_btn.setEnabled(uploaded and entry["consent_status"] != "approved")
+        self.exch_ack_btn.setEnabled(uploaded and entry["consent_status"] == "approved")
+        self.exch_pdf_btn.setEnabled(True)
+        self.exch_portal_status.setText(
+            f"{hosp.name} ({hosp.badge})  •  State: {entry['delivery_state'].replace('_', ' ')}  •  "
+            f"Consent: {entry['consent_status']}  •  Chart Ref: {entry.get('hospital_chart_ref') or 'Pending'}"
+        )
+        self.exch_fhir_view.setPlainText(json.dumps(entry["package"]["fhir_document"], indent=2, ensure_ascii=False))
+        self.exch_receipt_view.setPlainText(
+            json.dumps(
+                {
+                    "package_id": entry["package_id"],
+                    "version": entry["version"],
+                    "delivery_state": entry["delivery_state"],
+                    "consent_status": entry["consent_status"],
+                    "relay_receipt_id": entry["relay_receipt_id"],
+                    "hospital_chart_ref": entry["hospital_chart_ref"],
+                    "ack_mode": entry["ack_mode"],
+                    "ack_note": entry["ack_note"],
+                    "last_error": entry["last_error"],
+                    "sha256": entry["package"]["sha256"],
+                    "stays_on_ambulance": ["raw_audio", "raw_transcripts", "encounter.json", "local_audit_chain"],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+
     def update_trace(self) -> None:
         events = self.current["events"] if self.current else []
         name = self.graph_metric.currentText()
@@ -1093,6 +1359,19 @@ class Window(QMainWindow):
             self.saved.addItem(item)
             if record["id"] == selected:
                 self.saved.setCurrentItem(item)
+        selected_enc = self.exch_encounter.currentData()
+        self.exch_encounter.blockSignals(True)
+        self.exch_encounter.clear()
+        for record in self.record_list:
+            self.exch_encounter.addItem(
+                f"{record['patient']['id']}  •  {record['status'].capitalize()}  •  {local_clock(record['started_at'])}",
+                record["id"],
+            )
+        idx = self.exch_encounter.findData(selected_enc)
+        if idx >= 0:
+            self.exch_encounter.setCurrentIndex(idx)
+        self.exch_encounter.blockSignals(False)
+        self.exch_send_btn.setEnabled(self.exch_encounter.count() > 0)
 
     def select_history(self, item, previous) -> None:
         self.history_button.setEnabled(False)

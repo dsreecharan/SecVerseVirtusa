@@ -325,6 +325,71 @@ def validate_fhir_lite(bundle: dict) -> None:
                 raise ValueError("Unresolved reference in FHIR-lite bundle")
 
 
+def fhir_document(record: dict, export_id: str, timestamp: str) -> dict:
+    """Build a FHIR R4-shaped document Bundle with a Composition resource as the first entry."""
+    base = fhir_lite(record, export_id, timestamp)
+    resources = [item["resource"] for item in base["entry"]]
+    identifier = record["id"]
+    patient_ref = f"Patient/{identifier}"
+    encounter_ref = f"Encounter/{identifier}"
+    observations = [f"Observation/{r['id']}" for r in resources if r["resourceType"] == "Observation"]
+    medications = [f"MedicationAdministration/{r['id']}" for r in resources
+                   if r["resourceType"] == "MedicationAdministration"]
+    procedures = [f"Procedure/{r['id']}" for r in resources if r["resourceType"] == "Procedure"]
+    sections = []
+    for title, refs in (
+        ("Clinical observations and vitals", observations),
+        ("Administered medications", medications),
+        ("Procedures and interventions", procedures),
+    ):
+        if refs:
+            sections.append({"title": title, "entry": [{"reference": ref} for ref in refs]})
+    if not sections:
+        sections.append({"title": "Clinical summary", "text": {"status": "generated", "div": "No confirmed clinical entries."}})
+    composition = {
+        "resourceType": "Composition",
+        "id": f"comp-{export_id}",
+        "status": "final" if record["status"] == "closed" else "preliminary",
+        "type": {"text": "Prehospital Ambulance Handover Summary"},
+        "subject": {"reference": patient_ref},
+        "encounter": {"reference": encounter_ref},
+        "date": timestamp,
+        "author": [{"display": "SecVerse Edge Ambulance Workstation"}],
+        "title": "Prehospital Clinical Handover Document",
+        "section": sections,
+    }
+    ordered = [composition, *resources]
+    return {
+        "resourceType": "Bundle",
+        "id": export_id,
+        "type": "document",
+        "timestamp": timestamp,
+        "identifier": {"system": "urn:secverse:handover", "value": export_id},
+        "meta": {"tag": [{"code": "fhir-r4-prototype", "display": "FHIR R4-shaped document / synthetic"},
+                         {"code": "synthetic", "display": "Synthetic patient"}]},
+        "entry": [{"fullUrl": f"urn:secverse:{res['resourceType']}/{res['id']}", "resource": res} for res in ordered],
+    }
+
+
+def validate_fhir_document(bundle: dict) -> None:
+    """Validate that a FHIR document Bundle starts with a Composition and resolves all section references."""
+    if bundle.get("resourceType") != "Bundle" or bundle.get("type") != "document":
+        raise ValueError("Invalid FHIR document bundle")
+    entries = bundle.get("entry") or []
+    if not entries or entries[0].get("resource", {}).get("resourceType") != "Composition":
+        raise ValueError("FHIR document bundle must start with a Composition resource")
+    resources = [item["resource"] for item in entries]
+    references = {f"{res['resourceType']}/{res['id']}" for res in resources}
+    comp = resources[0]
+    for key in ("subject", "encounter"):
+        if comp.get(key, {}).get("reference") not in references:
+            raise ValueError(f"Composition missing valid {key} reference")
+    for section in comp.get("section", []):
+        for ref_obj in section.get("entry", []):
+            if ref_obj.get("reference") not in references:
+                raise ValueError("Unresolved section reference in Composition")
+
+
 def export_hash(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
