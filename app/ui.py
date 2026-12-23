@@ -22,7 +22,7 @@ from app.reporting import clinical_clock, timeline_order
 from app.settings import Settings
 from app.worker import Worker
 
-PAGES = ("Overview", "Encounter timeline", "Voice intelligence", "Simulated monitor",
+PAGES = ("Overview", "Encounter timeline", "Voice intelligence", "Vitals & monitor",
          "Operator dispatch", "Patient records", "Reports & export", "System diagnostics", "Settings")
 STYLE = """
 QWidget { background: #111B28; color: #DFEAF3; font-family: 'Segoe UI'; font-size: 14px; }
@@ -348,7 +348,7 @@ class Window(QMainWindow):
         layout.addWidget(self.timeline_status)
         self.timeline = table(("Clinical time", "Type", "Documentation", "Verification"), 2)
         layout.addWidget(self.timeline, 1)
-        self.evidence_toggle = QPushButton("Show selected entry evidence")
+        self.evidence_toggle = QPushButton("Show raw evidence")
         self.evidence_toggle.setCheckable(True)
         self.evidence_panel = QPlainTextEdit()
         self.evidence_panel.setReadOnly(True)
@@ -399,6 +399,9 @@ class Window(QMainWindow):
         layout.addLayout(row)
         self.device_table = table(("Measurement", "Value", "Measured", "Signal", "Source"), 4)
         layout.addWidget(self.device_table)
+        layout.addWidget(label("Documented vitals (voice)", "Section"))
+        self.documented_vitals = table(("Time", "Vital", "Measurement", "Status", "Verification"), 2)
+        layout.addWidget(self.documented_vitals)
         header = QHBoxLayout()
         header.addWidget(label("Measurement history", "Section"), 1)
         self.graph_metric = QComboBox()
@@ -611,11 +614,21 @@ class Window(QMainWindow):
         self.connect_button.setText("Disconnect simulator" if connected else "Connect simulator")
         self.connect_button.setEnabled(bool(record and record["status"] != "closed"))
         self.export_button.setEnabled(bool(record or self.saved.currentItem()))
-        self.encounter_metric.setText(record["patient"]["id"] if record and record["status"] != "closed" else
-                                      "No open encounter")
+        if record and record["status"] != "closed":
+            self.encounter_metric.setText(f"{record['patient']['id']}  •  {local_clock(record['started_at'])}")
+        else:
+            self.encounter_metric.setText("No open encounter")
         self.pending_metric.setText(str(sum(item["verification"] in PENDING for item in events)))
+        utterances = {item["id"]: item for item in record.get("utterances", ())} if record else {}
+
+        def entry_clock(item):
+            if item.get("clinical_time") or item.get("time_expression"):
+                return clinical_clock(item)
+            spoken_at = utterances.get(item.get("utterance_id"), {}).get("captured_at") or item.get("created_at")
+            return f"{local_clock(spoken_at)} (narration)" if spoken_at else "Time unknown"
+
         def display(item):
-            return clinical_clock(item), item["kind"].capitalize(), describe(item), item["verification"].capitalize()
+            return entry_clock(item), item["kind"].capitalize(), describe(item), item["verification"].capitalize()
 
         documented = [item for item in events if item["kind"] != "device"]
         fill_table(self.recent, [display(item) for item in reversed(documented[-8:])])
@@ -646,6 +659,17 @@ class Window(QMainWindow):
                                        event["simulation"]["signal_quality"].capitalize(), "SIMULATED")
             history.append((time, event["label"], reading, "SIMULATED"))
         fill_table(self.device_table, list(latest.values()))
+        vital_rows = [
+            (
+                entry_clock(item),
+                item["label"],
+                " ".join(str(item["fields"][k]) for k in ("value", "unit") if k in item["fields"]) or item["text"],
+                item["assertion"].capitalize(),
+                item["verification"].capitalize(),
+            )
+            for item in documented if item["kind"] == "vital"
+        ]
+        fill_table(self.documented_vitals, list(reversed(vital_rows)))
         fill_table(self.device_history, list(reversed(history)))
         self.update_trace()
         self.tick()

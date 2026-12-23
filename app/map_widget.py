@@ -238,7 +238,7 @@ class LiveMapWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        bg = QColor("#E5E9EC" if self.style_key == "street" else "#0D1826")
+        bg = QColor("#E5E9EC" if self.style_key in {"street", "bhuvan"} else "#0D1826")
         painter.fillRect(self.rect(), bg)
 
         self._draw_tiles(painter)
@@ -270,7 +270,7 @@ class LiveMapWidget(QWidget):
                 if pix:
                     painter.drawPixmap(int(sx), int(sy), TILE_SIZE, TILE_SIZE, pix)
                 else:
-                    grid_col = QColor("#CBD5E1" if self.style_key == "street" else "#1A2B3F")
+                    grid_col = QColor("#CBD5E1" if self.style_key in {"street", "bhuvan"} else "#1A2B3F")
                     painter.setPen(grid_col)
                     painter.drawRect(int(sx), int(sy), TILE_SIZE, TILE_SIZE)
 
@@ -388,7 +388,7 @@ class LiveMapWidget(QWidget):
             self._draw_pill_label(painter, pt.x() + 12, pt.y() + 2, f"{unit.unit_id} · {round(unit.speed_kmh)} km/h", color)
 
     def _draw_hud(self, painter: QPainter) -> None:
-        text = f"Zoom {self.zoom}  •  © OpenStreetMap · CARTO · Esri  •  SIMULATED CAD"
+        text = f"Zoom {self.zoom}  •  © ISRO Bhuvan · OpenStreetMap · CARTO · Esri  •  SIMULATED CAD"
         painter.setFont(QFont("Segoe UI", 8))
         w = painter.fontMetrics().horizontalAdvance(text) + 16
         rect = QRectF(self.width() - w - 10, 10, w, 22)

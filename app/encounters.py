@@ -16,13 +16,19 @@ from app.storage import Store, utc_now
 PENDING = {"pending", "deferred"}
 ALIASES = {
     "start": {"start a new encounter", "start new encounter", "start encounter", "start patient documentation",
-              "begin encounter", "begin patient documentation", "start a patient record", "begin documentation"},
+              "begin encounter", "begin patient documentation", "start a patient record", "begin documentation",
+              "open a fresh patient chart", "open fresh patient chart", "open a new patient chart",
+              "open new patient chart", "open a patient chart", "open patient chart", "open a fresh chart",
+              "create a new encounter", "create new encounter"},
     "pause": {"pause documentation", "pause encounter"},
     "resume": {"resume documentation", "resume encounter"},
     "read": {"read back pending entries", "read back pending entry", "readback pending entries",
              "readback pending entry", "repeat the last entry", "repeat last entry"},
     "read_medication": {"read back the medication", "readback the medication"},
-    "confirm": {"confirm", "confirm that entry", "confirm the entry", "confirm entry", "that's correct", "thats correct"},
+    "confirm": {"confirm", "confirm that entry", "confirm the entry", "confirm entry", "that's correct",
+                "thats correct", "that is correct", "yes that's correct", "yes thats correct",
+                "yes that is correct", "yes confirm", "yes confirm that", "yes confirm that entry",
+                "yes confirm the entry"},
     "reject": {"reject", "reject that entry", "reject the entry", "reject entry"},
     "defer": {"skip this clarification", "defer clarification", "skip entry", "leave that pending"},
     "correct": {"correct the last medication entry", "correct last medication entry", "correct that medication"},
@@ -30,7 +36,9 @@ ALIASES = {
     "correct_procedure": {"correct the last procedure", "correct that procedure"},
     "correct_focus": {"no correct that", "correct that", "correct the last entry"},
     "summary": {"summarize the patient", "summarize patient", "summarise patient", "patient summary", "prepare handover",
-                "give me the patient summary", "give me the patient's summary", "prepare the handover"},
+                "give me the patient summary", "give me the patient's summary", "give me a patient summary",
+                "give me the summary", "give me a summary", "prepare the handover",
+                "what findings have we confirmed", "what have we confirmed", "confirmed findings"},
     "close": {"close encounter", "close the encounter", "end encounter", "finish encounter", "finish the encounter"},
     "close_confirm": {"confirm close", "confirm encounter closure", "confirm close encounter"},
     "cancel_close": {"cancel close", "cancel encounter closure"},
@@ -175,7 +183,7 @@ class Encounters:
         if intent == "summary":
             events = [event for event in current["events"] if event["verification"] == "confirmed"]
             pending = sum(event["verification"] in PENDING for event in current["events"])
-            summary = " ".join(describe(item) for item in events[-3:]) or "No confirmed entries yet."
+            summary = " ".join(describe(item) for item in events[-5:]) or "No confirmed entries yet."
             return Reply(f"{summary} {pending} entries await verification.")
         if intent == "close":
             current["close_requested"] = True

@@ -13,6 +13,12 @@ USER_AGENT = "SecVerseEdge/1.0 (offline-first-clinical-cad)"
 
 TILE_STYLES = {
     "street": ("Street (GMaps)", "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png"),
+    "bhuvan": (
+        "ISRO Bhuvan",
+        "https://bhuvan-vec1.nrsc.gov.in/bhuvan/gwc/service/wmts?"
+        "SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=india3&STYLE=&"
+        "TILEMATRIXSET=EPSG:900913&TILEMATRIX=EPSG:900913:{z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png",
+    ),
     "dark": ("Dark CAD", "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png"),
     "satellite": ("Satellite", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"),
 }

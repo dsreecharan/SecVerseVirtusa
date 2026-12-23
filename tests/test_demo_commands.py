@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+from app.encounters import Encounters
+from app.settings import Settings
+from app.storage import Store
+
+
+def test_screenshot_demo_command_flow_and_ui(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app.ui import Window
+
+    encounters = Encounters(Store(tmp_path), lambda _: [])
+    assert encounters.handle("Please open a fresh patient chart.").text == "New synthetic patient encounter started."
+
+    r1 = encounters.handle("Incident. The patient fell from a bicycle.")
+    assert r1.review_target is not None
+    assert encounters.handle("Yes, that's correct.").text == "Entry confirmed."
+
+    r2 = encounters.handle("The patient reports severe left shoulder pain.")
+    assert "left shoulder pain" in r2.text
+    r3 = encounters.handle("Correction, the pain was in the right shoulder.")
+    assert "right shoulder pain" in r3.text
+    assert encounters.handle("Yes, that's correct.").text == "Entry confirmed."
+
+    r4 = encounters.handle("At fourteen ten, a splint was applied.")
+    assert "Splint application" in r4.text
+    assert encounters.handle("Yes, that's correct.").text == "Entry confirmed."
+
+    r5 = encounters.handle("There is no chest pain.")
+    assert "chest pain" in r5.text.lower()
+    assert encounters.handle("Yes, that's correct.").text == "Entry confirmed."
+
+    r6 = encounters.handle("Heart rate was 102 beats per minute.")
+    assert "102 beats per minute" in r6.text
+    assert encounters.handle("Yes, that's correct.").text == "Entry confirmed."
+
+    summary = encounters.handle("Please give me a patient summary.")
+    assert "0 entries await verification." in summary.text
+    assert "right shoulder pain" in summary.text
+    assert "Splint application" in summary.text
+    assert "Heart Rate" in summary.text
+
+    record = encounters.current()
+    confirmed = [e for e in record["events"] if e["verification"] == "confirmed"]
+    superseded = [e for e in record["events"] if e["verification"] == "superseded"]
+    assert len(confirmed) == 5
+    assert len(superseded) == 1
+    assert confirmed[2]["clinical_time"] == "14:10"
+    assert confirmed[3]["assertion"] == "negated"
+    assert confirmed[4]["fields"] == {"value": "102", "unit": "beats per minute"}
+
+    app = QApplication.instance() or QApplication([])
+    assert app
+    window = Window(replace(Settings.local(), data=tmp_path), listen=False, start_worker=False)
+    try:
+        window.update_snapshot(record)
+        times = [window.timeline.item(r, 0).text() for r in range(window.timeline.rowCount())]
+        assert "14:10" in times
+        assert any("(narration)" in t for t in times)
+        assert window.evidence_toggle.text() == "Show raw evidence"
+        assert window.documented_vitals.rowCount() == 1
+        assert "102 beats per minute" in window.documented_vitals.item(0, 2).text()
+        assert window.documented_vitals.item(0, 4).text() == "Confirmed"
+    finally:
+        window.close()

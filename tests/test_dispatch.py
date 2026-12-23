@@ -18,6 +18,8 @@ def test_web_mercator_round_trip_and_tile_cache_bounds(tmp_path):
     cache = TileCache(tmp_path)
     path = cache.tile_path("street", 13, 5879, 3678)
     assert path.is_relative_to(tmp_path.resolve())
+    bhuvan_path = cache.tile_path("bhuvan", 13, 5879, 3678)
+    assert bhuvan_path.is_relative_to(tmp_path.resolve())
     with pytest.raises(ValueError):
         cache.tile_path("../etc", 13, 0, 0)
     with pytest.raises(ValueError):
