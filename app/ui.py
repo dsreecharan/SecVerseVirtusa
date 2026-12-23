@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-import math
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QImage, QPageSize, QPainter, QPen, QPolygonF, QPixmap
+from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QImage, QPageSize, QPainter, QPen, QPixmap
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -14,8 +14,10 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from app.dispatch import DispatchCenter, SECTOR_BOUNDS, haversine_km
+from app.dispatch import DispatchCenter
 from app.encounters import PENDING, describe
+from app.map_services import nominatim_search, osrm_driving_route, overpass_nearby_hospitals
+from app.map_widget import LiveMapWidget
 from app.reporting import clinical_clock, timeline_order
 from app.settings import Settings
 from app.worker import Worker
@@ -219,144 +221,17 @@ class MonitorTrace(QWidget):
             prior = point
 
 
-class DispatchMap(QWidget):
-    """Interactive 2D tactical CAD map showing ambulances, 911 calls, and nearby hospitals."""
-
-    selected = Signal(str, str)
-
-    def __init__(self):
-        super().__init__()
-        self.center: DispatchCenter | None = None
-        self.selected_call_id: str | None = None
-        self.selected_unit_id: str | None = None
-        self.selected_hospital_id: str | None = None
-        self.setMinimumHeight(255)
-        self.setAccessibleName("Live 911 operator tactical dispatch map")
-
-    def set_state(self, center: DispatchCenter, call_id: str | None, unit_id: str | None,
-                  hospital_id: str | None) -> None:
-        self.center = center
-        self.selected_call_id = call_id
-        self.selected_unit_id = unit_id
-        self.selected_hospital_id = hospital_id
-        self.update()
-
-    def _project(self, lat: float, lon: float) -> QPointF:
-        area = self.rect().adjusted(26, 26, -26, -26)
-        min_lat, max_lat, min_lon, max_lon = SECTOR_BOUNDS
-        x = area.left() + ((lon - min_lon) / (max_lon - min_lon)) * area.width()
-        y = area.bottom() - ((lat - min_lat) / (max_lat - min_lat)) * area.height()
-        return QPointF(x, y)
-
-    def mousePressEvent(self, event) -> None:
-        if not self.center:
-            return
-        pos = event.position()
-        candidates: list[tuple[float, str, str]] = []
-        for call in self.center.calls:
-            if call.status != "Cleared":
-                pt = self._project(call.lat, call.lon)
-                candidates.append((math.hypot(pt.x() - pos.x(), pt.y() - pos.y()), "call", call.call_id))
-        for unit in self.center.ambulances:
-            pt = self._project(unit.lat, unit.lon)
-            candidates.append((math.hypot(pt.x() - pos.x(), pt.y() - pos.y()), "unit", unit.unit_id))
-        for hospital in self.center.hospitals:
-            pt = self._project(hospital.lat, hospital.lon)
-            candidates.append((math.hypot(pt.x() - pos.x(), pt.y() - pos.y()), "hospital", hospital.hospital_id))
-        if candidates:
-            dist, kind, identifier = min(candidates, key=lambda item: item[0])
-            if dist <= 26.0:
-                self.selected.emit(kind, identifier)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#0D1826"))
-        area = self.rect().adjusted(26, 26, -26, -26)
-        painter.setPen(QColor("#1A2B3F"))
-        for step in range(7):
-            x = area.left() + area.width() * step / 6
-            y = area.top() + area.height() * step / 6
-            painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
-            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-        painter.setPen(QColor("#2B3D52"))
-        painter.drawRect(area)
-        if not self.center:
-            return
-        if selected_call := self.center.find_call(self.selected_call_id):
-            center_pt = self._project(selected_call.lat, selected_call.lon)
-            painter.setPen(QPen(QColor(117, 224, 205, 45), 1, Qt.PenStyle.DashLine))
-            painter.drawEllipse(center_pt, 58, 58)
-            painter.drawEllipse(center_pt, 115, 115)
-        for call in self.center.calls:
-            if call.status == "Cleared":
-                continue
-            call_pt = self._project(call.lat, call.lon)
-            if unit := self.center.find_unit(call.assigned_unit_id):
-                unit_pt = self._project(unit.lat, unit.lon)
-                painter.setPen(QPen(QColor("#75E0CD"), 1.7, Qt.PenStyle.DashLine))
-                painter.drawLine(unit_pt, call_pt)
-            if hospital := self.center.find_hospital(call.hospital_id):
-                hosp_pt = self._project(hospital.lat, hospital.lon)
-                painter.setPen(QPen(QColor("#7AB8FF"), 1.5, Qt.PenStyle.DotLine))
-                painter.drawLine(call_pt, hosp_pt)
-        for hospital in self.center.hospitals:
-            pt = self._project(hospital.lat, hospital.lon)
-            color = QColor("#7AB8FF" if hospital.status == "Open" else "#FFC484" if hospital.status == "Busy" else "#FF8585")
-            if hospital.hospital_id == self.selected_hospital_id:
-                painter.setPen(QPen(QColor("#FFFFFF"), 2))
-                painter.drawRect(int(pt.x() - 10), int(pt.y() - 10), 20, 20)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(color)
-            painter.drawRoundedRect(int(pt.x() - 7), int(pt.y() - 7), 14, 14, 3, 3)
-            painter.setPen(QColor("#0B1420"))
-            painter.drawText(int(pt.x() - 4), int(pt.y() + 4), "H")
-            painter.setPen(QColor("#C6D7E6"))
-            painter.drawText(QPointF(pt.x() + 11, pt.y() + 4), f"{hospital.name.split()[0]} ({hospital.ed_beds_free})")
-        for call in self.center.calls:
-            if call.status == "Cleared":
-                continue
-            pt = self._project(call.lat, call.lon)
-            color = QColor("#FF6B6B" if call.priority == "P1 Critical" else "#FFC484" if call.priority == "P2 Urgent" else "#B6C8DA")
-            if call.call_id == self.selected_call_id:
-                painter.setPen(QPen(QColor("#FFFFFF"), 2))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(pt, 13, 13)
-            diamond = QPolygonF([
-                QPointF(pt.x(), pt.y() - 8), QPointF(pt.x() + 8, pt.y()),
-                QPointF(pt.x(), pt.y() + 8), QPointF(pt.x() - 8, pt.y()),
-            ])
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(color)
-            painter.drawPolygon(diamond)
-            painter.setPen(QColor("#F2F7FC"))
-            painter.drawText(QPointF(pt.x() + 11, pt.y() - 3), call.call_id)
-        for unit in self.center.ambulances:
-            pt = self._project(unit.lat, unit.lon)
-            color = QColor("#7FE5CE" if unit.status == "Available" else "#FFC484" if unit.status == "On Scene" else "#7AB8FF")
-            if unit.unit_id == self.selected_unit_id:
-                painter.setPen(QPen(QColor("#FFFFFF"), 2))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(pt, 12, 12)
-            angle = math.radians(unit.heading_deg - 90.0)
-            tip = QPointF(pt.x() + math.cos(angle) * 9, pt.y() + math.sin(angle) * 9)
-            left = QPointF(pt.x() + math.cos(angle + 2.4) * 7, pt.y() + math.sin(angle + 2.4) * 7)
-            right = QPointF(pt.x() + math.cos(angle - 2.4) * 7, pt.y() + math.sin(angle - 2.4) * 7)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(color)
-            painter.drawPolygon(QPolygonF([tip, left, right]))
-            painter.setPen(color)
-            painter.drawText(QPointF(pt.x() + 10, pt.y() + 11), unit.unit_id)
-        painter.setPen(QColor("#9BADC0"))
-        painter.drawText(QPointF(area.left() + 6, area.top() + 14),
-                         "SIMULATED CAD SECTOR  •  ◆ 911 Call   ▲ Ambulance   ■ Hospital (ED beds)")
-
-
 class Window(QMainWindow):
+    _map_search_done = Signal(object)
+    _hospitals_done = Signal(object)
+    _route_done = Signal(str, str, object)
+
     def __init__(self, settings: Settings, listen: bool = True, demonstration: bool = False,
                  start_worker: bool = True):
         super().__init__()
         self.settings = settings
+        self.live_map_network = start_worker
+        self.map_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="map-api")
         self.current = None
         self.record_list = []
         self.latest_path = None
@@ -369,6 +244,9 @@ class Window(QMainWindow):
         self.resize(1200, 770)
         self.setMinimumSize(940, 650)
         self.setStyleSheet(STYLE)
+        self._map_search_done.connect(self._on_map_search_result)
+        self._hospitals_done.connect(self._on_hospitals_result)
+        self._route_done.connect(self._on_route_result)
         self.build(listen, demonstration)
         self.connect_worker()
         self.timer = QTimer(self)
@@ -376,6 +254,8 @@ class Window(QMainWindow):
         self.timer.start(1000)
         if start_worker:
             self.worker.start()
+            self._fetch_active_routes()
+            self.load_real_hospitals()
 
     def build(self, listen: bool, demonstration: bool) -> None:
         central = QWidget()
@@ -546,19 +426,25 @@ class Window(QMainWindow):
         layout.addLayout(kpis)
 
         toolbar = QHBoxLayout()
-        self.cad_toggle = self.button("Pause CAD feed", self.toggle_cad_feed)
-        self.cad_new_call = self.button("Simulate 911 call", self.simulate_911_call)
-        self.cad_dispatch_btn = self.button("Dispatch nearest unit", self.dispatch_selected_call, True)
-        self.cad_route_btn = self.button("Route to hospital", self.route_to_selected_hospital)
-        self.cad_clear_btn = self.button("Clear call", self.clear_selected_call)
-        for btn in (self.cad_toggle, self.cad_new_call, self.cad_dispatch_btn, self.cad_route_btn, self.cad_clear_btn):
+        self.map_search = QLineEdit()
+        self.map_search.setPlaceholderText("Search city, area, or address (e.g., Madhapur, Bengaluru, Austin)")
+        self.map_search.returnPressed.connect(self.search_map_location)
+        toolbar.addWidget(self.map_search, 2)
+        self.map_search_btn = self.button("Go", self.search_map_location)
+        self.cad_hospitals_btn = self.button("Nearby hospitals", self.load_real_hospitals)
+        self.cad_toggle = self.button("Pause CAD", self.toggle_cad_feed)
+        self.cad_new_call = self.button("+ 911 call", self.simulate_911_call)
+        self.cad_dispatch_btn = self.button("Dispatch nearest", self.dispatch_selected_call, True)
+        self.cad_route_btn = self.button("Route hospital", self.route_to_selected_hospital)
+        self.cad_clear_btn = self.button("Clear", self.clear_selected_call)
+        for btn in (self.map_search_btn, self.cad_hospitals_btn, self.cad_toggle, self.cad_new_call,
+                    self.cad_dispatch_btn, self.cad_route_btn, self.cad_clear_btn):
             toolbar.addWidget(btn)
-        toolbar.addStretch()
         layout.addLayout(toolbar)
 
         top_split = QHBoxLayout()
         map_col = QVBoxLayout()
-        self.dispatch_map = DispatchMap()
+        self.dispatch_map = LiveMapWidget(self.settings.data / "map_tiles", live_network=self.live_map_network)
         self.dispatch_map.selected.connect(self.select_map_entity)
         map_col.addWidget(self.dispatch_map, 1)
         self.dispatch_detail = label("Select a 911 call, ambulance, or hospital.", "Accent")
@@ -784,11 +670,68 @@ class Window(QMainWindow):
 
     def toggle_cad_feed(self) -> None:
         self.dispatch.running = not self.dispatch.running
-        self.cad_toggle.setText("Pause CAD feed" if self.dispatch.running else "Resume CAD feed")
+        self.cad_toggle.setText("Pause CAD" if self.dispatch.running else "Resume CAD")
+
+    def search_map_location(self) -> None:
+        query = self.map_search.text().strip()
+        if not query or not self.live_map_network:
+            return
+        self.dispatch_detail.setText(f"Searching map for “{query}”...")
+        self.map_executor.submit(lambda: self._map_search_done.emit(nominatim_search(query)))
+
+    def _on_map_search_result(self, result) -> None:
+        if not result:
+            self.show_problem("Could not locate that place (check spelling or network).")
+            return
+        lat, lon, display_name = result
+        self.dispatch.recenter_sector(lat, lon)
+        self.dispatch_map.set_view(lat, lon, 13)
+        self.dispatch_detail.setText(f"Centered on {display_name[:70]} — loading nearby hospitals...")
+        self.load_real_hospitals()
+        self._fetch_active_routes()
+        self.refresh_dispatch()
+
+    def load_real_hospitals(self) -> None:
+        if not self.live_map_network:
+            return
+        lat, lon = self.dispatch_map.view_lat, self.dispatch_map.view_lon
+        self.map_executor.submit(lambda: self._hospitals_done.emit(overpass_nearby_hospitals(lat, lon)))
+
+    def _on_hospitals_result(self, rows: list[dict]) -> None:
+        if rows:
+            self.dispatch.set_hospitals_from_osm(rows)
+            self.selected_hospital_id = self.dispatch.hospitals[0].hospital_id
+            self._fetch_active_routes()
+            self.refresh_dispatch()
+
+    def _fetch_active_routes(self) -> None:
+        if not self.live_map_network:
+            return
+        for unit in self.dispatch.ambulances:
+            call = self.dispatch.find_call(unit.assigned_call_id)
+            hospital = self.dispatch.find_hospital(unit.target_hospital_id)
+            if call and unit.status == "En Route":
+                self._request_route(unit.unit_id, "to_call", unit.lat, unit.lon, call.lat, call.lon)
+            if call and hospital:
+                self._request_route(unit.unit_id, "to_hospital", call.lat, call.lon, hospital.lat, hospital.lon)
+
+    def _request_route(self, unit_id: str, leg: str, lat1: float, lon1: float, lat2: float, lon2: float) -> None:
+        if not self.live_map_network:
+            return
+        self.map_executor.submit(
+            lambda: self._route_done.emit(unit_id, leg, osrm_driving_route(lat1, lon1, lat2, lon2))
+        )
+
+    def _on_route_result(self, unit_id: str, leg: str, payload) -> None:
+        if payload:
+            points, dist_km, eta_min = payload
+            self.dispatch.set_unit_route(unit_id, leg, points, dist_km, eta_min)
+            self.refresh_dispatch()
 
     def simulate_911_call(self) -> None:
         call = self.dispatch.add_incoming_call()
         self.selected_call_id = call.call_id
+        self.dispatch_map.set_view(call.lat, call.lon)
         self.refresh_dispatch()
 
     def dispatch_selected_call(self) -> None:
@@ -799,6 +742,9 @@ class Window(QMainWindow):
             unit, hospital = result
             self.selected_unit_id = unit.unit_id
             self.selected_hospital_id = hospital.hospital_id
+            if call := self.dispatch.find_call(self.selected_call_id):
+                self._request_route(unit.unit_id, "to_call", unit.lat, unit.lon, call.lat, call.lon)
+                self._request_route(unit.unit_id, "to_hospital", call.lat, call.lon, hospital.lat, hospital.lon)
         else:
             self.show_problem("No available ambulance unit or open call selected to dispatch.")
         self.refresh_dispatch()
@@ -807,6 +753,8 @@ class Window(QMainWindow):
         if self.selected_call_id and self.selected_hospital_id:
             if not self.dispatch.assign_hospital(self.selected_call_id, self.selected_hospital_id):
                 self.show_problem("Selected hospital is on divert or no active call is selected.")
+            else:
+                self._fetch_active_routes()
         self.refresh_dispatch()
 
     def clear_selected_call(self) -> None:
@@ -1003,6 +951,8 @@ class Window(QMainWindow):
             return f"Printing failed. The PDF was saved locally. {error}"
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self.dispatch_map.shutdown()
+        self.map_executor.shutdown(wait=False, cancel_futures=True)
         self.worker.stop.set()
         if self.worker.isRunning():
             self.setEnabled(False)

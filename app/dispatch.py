@@ -5,15 +5,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 EARTH_RADIUS_KM = 6371.0
-SECTOR_BOUNDS = (17.390, 17.490, 78.330, 78.450)  # (min_lat, max_lat, min_lon, max_lon)
+DEFAULT_CENTER = (17.4425, 78.3845)  # Hyderabad HITEC / Madhapur sector
 
 SAMPLE_INCIDENTS = (
-    ("P1 Critical", "Cardiac arrest · CPR in progress", "MG Road & Sector 4 Junction", 17.448, 78.384),
-    ("P1 Critical", "Multi-vehicle trauma · airway compromise", "Outer Ring Exit 11", 17.421, 78.356),
-    ("P2 Urgent", "Acute dyspnea · SpO2 87% on room air", "Lakeview Medical Plaza", 17.463, 78.414),
-    ("P2 Urgent", "Suspected stroke · acute aphasia", "Central Transit Concourse", 17.434, 78.402),
-    ("P3 Routine", "Isolated extremity fracture · stable", "Northside Tech Park Gate 2", 17.472, 78.368),
-    ("P1 Critical", "Anaphylaxis · stridor after sting", "Botanical Gardens East", 17.456, 78.352),
+    ("P1 Critical", "Cardiac arrest · CPR in progress", "Cyber Towers Junction", 17.4504, 78.3812),
+    ("P1 Critical", "Multi-vehicle trauma · airway compromise", "Durgam Cheruvu Cable Bridge", 17.4296, 78.3886),
+    ("P2 Urgent", "Acute dyspnea · SpO2 87% on room air", "Kondapur Cross Road", 17.4622, 78.3665),
+    ("P2 Urgent", "Suspected stroke · acute aphasia", "Jubilee Hills Checkpost", 17.4288, 78.4126),
+    ("P3 Routine", "Isolated extremity fracture · stable", "Mindspace Underpass", 17.4418, 78.3772),
+    ("P1 Critical", "Anaphylaxis · stridor after sting", "Gachibowli Flyover", 17.4401, 78.3489),
 )
 
 
@@ -52,6 +52,7 @@ class Hospital:
     ed_beds_free: int
     icu_beds_free: int
     status: str = "Open"
+    source: str = "Built-in sector"
 
 
 @dataclass
@@ -70,6 +71,10 @@ class Ambulance:
     target_hospital_id: str | None = None
     scene_ticks: int = 0
     patrol_phase: float = 0.0
+    route_points: list[tuple[float, float]] = field(default_factory=list)
+    hospital_route_points: list[tuple[float, float]] = field(default_factory=list)
+    route_distance_km: float | None = None
+    route_eta_min: int | None = None
 
 
 @dataclass
@@ -89,13 +94,15 @@ class EmergencyCall:
 
 @dataclass
 class DispatchCenter:
-    """Simulated offline 911 CAD state for ambulances, live calls, and nearby hospitals."""
+    """Offline-capable 911 CAD state for ambulances, live calls, and nearby hospitals."""
 
     calls: list[EmergencyCall] = field(default_factory=list)
     ambulances: list[Ambulance] = field(default_factory=list)
     hospitals: list[Hospital] = field(default_factory=list)
     running: bool = True
     tick_count: int = 0
+    center_lat: float = DEFAULT_CENTER[0]
+    center_lon: float = DEFAULT_CENTER[1]
     _next_call_num: int = 412
     _sample_index: int = 0
 
@@ -103,33 +110,33 @@ class DispatchCenter:
     def demo(cls) -> DispatchCenter:
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         hospitals = [
-            Hospital("HOSP-01", "Metro General Trauma", "Level I Trauma · PCI", 17.444, 78.396, 6, 3, "Open"),
-            Hospital("HOSP-02", "St. Jude Cardiac & Stroke", "Cardiac · Stroke", 17.428, 78.418, 4, 2, "Open"),
-            Hospital("HOSP-03", "Westside Medical Center", "Level II Trauma", 17.458, 78.355, 2, 1, "Busy"),
-            Hospital("HOSP-04", "Northgate Community ED", "Acute Care ED", 17.476, 78.392, 0, 0, "Divert"),
-            Hospital("HOSP-05", "Harborview Regional", "Level II · Pediatrics", 17.412, 78.374, 5, 2, "Open"),
+            Hospital("HOSP-01", "Medicover Hospitals Madhapur", "Level I Trauma · PCI", 17.4486, 78.3806, 6, 3, "Open"),
+            Hospital("HOSP-02", "Apollo Hospitals Jubilee Hills", "Tertiary · Cardiac/Stroke", 17.4159, 78.4136, 4, 2, "Open"),
+            Hospital("HOSP-03", "KIMS Hospitals Kondapur", "Level II Trauma · ED", 17.4658, 78.3679, 2, 1, "Busy"),
+            Hospital("HOSP-04", "CARE Hospitals HITEC City", "Acute Care · PCI", 17.4347, 78.3741, 5, 2, "Open"),
+            Hospital("HOSP-05", "Yashoda Hospitals HITEC", "Multi-Specialty ED", 17.4547, 78.3728, 0, 0, "Divert"),
         ]
         ambulances = [
-            Ambulance("ALS-101", "ALS", "Paramedic / EMT-P", 17.452, 78.388, 17.452, 78.388,
-                      status="En Route", speed_kmh=58.0, assigned_call_id="CALL-409", target_hospital_id="HOSP-01"),
-            Ambulance("ALS-104", "ALS", "Paramedic / RN", 17.431, 78.366, 17.431, 78.366,
+            Ambulance("ALS-101", "ALS", "Paramedic / EMT-P", 17.4552, 78.3910, 17.4552, 78.3910,
+                      status="En Route", speed_kmh=58.0, assigned_call_id="CALL-409", target_hospital_id="HOSP-04"),
+            Ambulance("ALS-104", "ALS", "Paramedic / RN", 17.4320, 78.3620, 17.4320, 78.3620,
                       status="Available", speed_kmh=24.0, patrol_phase=0.5),
-            Ambulance("BLS-202", "BLS", "2x EMT-B", 17.466, 78.411, 17.466, 78.411,
+            Ambulance("BLS-202", "BLS", "2x EMT-B", 17.4640, 78.3980, 17.4640, 78.3980,
                       status="Available", speed_kmh=22.0, patrol_phase=1.8),
-            Ambulance("CCT-305", "CCT", "Flight Nurse / Medic", 17.419, 78.404, 17.419, 78.404,
+            Ambulance("CCT-305", "CCT", "Flight Nurse / Medic", 17.4235, 78.3985, 17.4235, 78.3985,
                       status="Transporting", speed_kmh=54.0, assigned_call_id="CALL-408", target_hospital_id="HOSP-02"),
-            Ambulance("ALS-118", "ALS", "Paramedic / EMT-A", 17.441, 78.347, 17.441, 78.347,
+            Ambulance("ALS-118", "ALS", "Paramedic / EMT-A", 17.4410, 78.3520, 17.4410, 78.3520,
                       status="Available", speed_kmh=26.0, patrol_phase=3.1),
         ]
         calls = [
-            EmergencyCall("CALL-408", "P1 Critical", "STEMI · crushing chest pain", "South Ring Interchange",
-                          17.416, 78.395, now, status="Transporting", assigned_unit_id="CCT-305", hospital_id="HOSP-02"),
-            EmergencyCall("CALL-409", "P1 Critical", "Severe dyspnea · suspected PE", "Midtown Market Square",
-                          17.446, 78.378, now, status="Dispatched", assigned_unit_id="ALS-101", hospital_id="HOSP-01"),
-            EmergencyCall("CALL-410", "P2 Urgent", "MVA two-vehicle · neck pain", "West Arterial Mile 4",
-                          17.439, 78.352, now, status="Queued"),
-            EmergencyCall("CALL-411", "P3 Routine", "Fall at residence · hip pain", "North Park Avenue 19",
-                          17.469, 78.401, now, status="Queued"),
+            EmergencyCall("CALL-408", "P1 Critical", "STEMI · crushing chest pain", "Durgam Cheruvu Road",
+                          17.4272, 78.3895, now, status="Transporting", assigned_unit_id="CCT-305", hospital_id="HOSP-02"),
+            EmergencyCall("CALL-409", "P1 Critical", "Severe dyspnea · suspected PE", "HITEC Mindspace Circle",
+                          17.4412, 78.3788, now, status="Dispatched", assigned_unit_id="ALS-101", hospital_id="HOSP-04"),
+            EmergencyCall("CALL-410", "P2 Urgent", "MVA two-vehicle · neck pain", "Gachibowli Outer Ring",
+                          17.4395, 78.3555, now, status="Queued"),
+            EmergencyCall("CALL-411", "P3 Routine", "Fall at residence · hip pain", "Jubilee Enclave Road 4",
+                          17.4565, 78.3885, now, status="Queued"),
         ]
         return cls(calls=calls, ambulances=ambulances, hospitals=hospitals)
 
@@ -147,7 +154,7 @@ class DispatchCenter:
         ranked = []
         for hospital in self.hospitals:
             dist = haversine_km(lat, lon, hospital.lat, hospital.lon)
-            ranked.append((hospital, dist, eta_minutes(dist, 52.0)))
+            ranked.append((hospital, dist, eta_minutes(dist, 42.0)))
         ranked.sort(key=lambda row: (row[0].status == "Divert", row[1]))
         return ranked
 
@@ -164,25 +171,94 @@ class DispatchCenter:
         )
 
     def add_incoming_call(self) -> EmergencyCall:
-        """Create and enqueue a new simulated 911 emergency call."""
+        """Create and enqueue a new simulated 911 emergency call near the current sector center."""
         priority, complaint, location, base_lat, base_lon = SAMPLE_INCIDENTS[
             self._sample_index % len(SAMPLE_INCIDENTS)
         ]
-        offset = ((self._sample_index % 5) - 2) * 0.0025
+        dlat = base_lat - DEFAULT_CENTER[0]
+        dlon = base_lon - DEFAULT_CENTER[1]
+        offset = ((self._sample_index % 5) - 2) * 0.0022
         self._sample_index += 1
         call = EmergencyCall(
             call_id=f"CALL-{self._next_call_num}",
             priority=priority,
             complaint=complaint,
-            location=location,
-            lat=round(base_lat + offset, 5),
-            lon=round(base_lon - offset, 5),
+            location=location if (abs(self.center_lat - DEFAULT_CENTER[0]) < 0.1) else "Local Sector Incident",
+            lat=round(self.center_lat + dlat + offset, 5),
+            lon=round(self.center_lon + dlon - offset, 5),
             received_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             status="Queued",
         )
         self._next_call_num += 1
         self.calls.insert(0, call)
         return call
+
+    def set_hospitals_from_osm(self, rows: list[dict]) -> int:
+        """Replace sector hospitals with live OpenStreetMap Overpass results."""
+        if not rows:
+            return 0
+        updated = []
+        for index, row in enumerate(rows):
+            ed = 3 + ((index * 2) % 6)
+            icu = 1 + (index % 3)
+            status = "Busy" if index == len(rows) - 1 and len(rows) > 3 else "Open"
+            updated.append(Hospital(
+                hospital_id=f"OSM-{index + 1:02d}",
+                name=row["name"],
+                capability=row.get("capability", "Hospital ED"),
+                lat=float(row["lat"]),
+                lon=float(row["lon"]),
+                ed_beds_free=ed,
+                icu_beds_free=icu,
+                status=status,
+                source="OpenStreetMap",
+            ))
+        self.hospitals = updated
+        for call in self.calls:
+            if call.status != "Cleared":
+                nearest = self.nearby_hospitals(call.lat, call.lon)[0][0]
+                call.hospital_id = nearest.hospital_id
+                if unit := self.find_unit(call.assigned_unit_id):
+                    unit.target_hospital_id = nearest.hospital_id
+                    unit.hospital_route_points = []
+        return len(updated)
+
+    def recenter_sector(self, lat: float, lon: float) -> None:
+        """Relocate the dispatch sector center, calls, and fleet around a searched city."""
+        dlat = lat - self.center_lat
+        dlon = lon - self.center_lon
+        self.center_lat, self.center_lon = lat, lon
+        for unit in self.ambulances:
+            unit.lat += dlat
+            unit.lon += dlon
+            unit.home_lat += dlat
+            unit.home_lon += dlon
+            unit.route_points = []
+            unit.hospital_route_points = []
+            unit.route_distance_km = None
+            unit.route_eta_min = None
+        for call in self.calls:
+            call.lat += dlat
+            call.lon += dlon
+            if abs(dlat) > 0.05 or abs(dlon) > 0.05:
+                call.location = f"Sector ({call.lat:.4f}, {call.lon:.4f})"
+
+    def set_unit_route(
+        self, unit_id: str, leg: str, points: list[tuple[float, float]], distance_km: float, eta_min: int
+    ) -> None:
+        unit = self.find_unit(unit_id)
+        if not unit:
+            return
+        if leg == "to_call":
+            unit.route_points = list(points)
+            unit.route_distance_km = distance_km
+            unit.route_eta_min = eta_min
+        elif leg == "to_hospital":
+            unit.hospital_route_points = list(points)
+            if unit.status == "Transporting":
+                unit.route_points = list(points)
+                unit.route_distance_km = distance_km
+                unit.route_eta_min = eta_min
 
     def dispatch_nearest(self, call_id: str) -> tuple[Ambulance, Hospital] | None:
         """Assign the closest suitable available ambulance and nearest open hospital to a call."""
@@ -198,6 +274,10 @@ class DispatchCenter:
         unit.assigned_call_id = call.call_id
         unit.target_hospital_id = hospital.hospital_id
         unit.scene_ticks = 0
+        unit.route_points = []
+        unit.hospital_route_points = []
+        unit.route_distance_km = None
+        unit.route_eta_min = None
         call.assigned_unit_id = unit.unit_id
         call.hospital_id = hospital.hospital_id
         call.status = "Dispatched"
@@ -211,6 +291,11 @@ class DispatchCenter:
         call.hospital_id = hospital.hospital_id
         if unit := self.find_unit(call.assigned_unit_id):
             unit.target_hospital_id = hospital.hospital_id
+            unit.hospital_route_points = []
+            if unit.status == "Transporting":
+                unit.route_points = []
+                unit.route_distance_km = None
+                unit.route_eta_min = None
         return True
 
     def clear_call(self, call_id: str) -> bool:
@@ -224,9 +309,15 @@ class DispatchCenter:
             unit.assigned_call_id = None
             unit.target_hospital_id = None
             unit.scene_ticks = 0
+            unit.route_points = []
+            unit.hospital_route_points = []
+            unit.route_distance_km = None
+            unit.route_eta_min = None
         return True
 
     def unit_eta_minutes(self, unit: Ambulance) -> int | None:
+        if unit.status in {"En Route", "Transporting"} and unit.route_eta_min is not None:
+            return unit.route_eta_min
         if unit.status == "En Route" and (call := self.find_call(unit.assigned_call_id)):
             return eta_minutes(haversine_km(unit.lat, unit.lon, call.lat, call.lon), unit.speed_kmh)
         if unit.status == "Transporting" and (hospital := self.find_hospital(unit.target_hospital_id)):
@@ -251,8 +342,8 @@ class DispatchCenter:
     def _advance_unit(self, unit: Ambulance, dt_seconds: float) -> None:
         if unit.status == "Available":
             unit.patrol_phase += 0.14 * dt_seconds
-            target_lat = unit.home_lat + 0.0045 * math.sin(unit.patrol_phase)
-            target_lon = unit.home_lon + 0.0055 * math.cos(unit.patrol_phase * 0.7)
+            target_lat = unit.home_lat + 0.0035 * math.sin(unit.patrol_phase)
+            target_lon = unit.home_lon + 0.0042 * math.cos(unit.patrol_phase * 0.7)
             unit.heading_deg = bearing_degrees(unit.lat, unit.lon, target_lat, target_lon)
             unit.lat, unit.lon = target_lat, target_lon
             unit.speed_kmh = 24.0
@@ -262,11 +353,12 @@ class DispatchCenter:
             unit.status = "Available"
             return
         if unit.status == "En Route":
-            arrived = self._move_toward(unit, call.lat, call.lon, dt_seconds)
-            if arrived:
+            if self._advance_along_route(unit, call.lat, call.lon, dt_seconds):
                 unit.status = "On Scene"
                 unit.speed_kmh = 0.0
                 unit.scene_ticks = 0
+                unit.route_points = []
+                unit.route_eta_min = None
                 call.status = "On Scene"
         elif unit.status == "On Scene":
             unit.scene_ticks += 1
@@ -276,20 +368,47 @@ class DispatchCenter:
                 call.hospital_id = hospital.hospital_id
                 unit.status = "Transporting"
                 unit.speed_kmh = 54.0
+                unit.route_points = list(unit.hospital_route_points)
+                unit.route_eta_min = None
                 call.status = "Transporting"
         elif unit.status == "Transporting":
             hospital = self.find_hospital(unit.target_hospital_id)
             if not hospital:
                 self.clear_call(call.call_id)
                 return
-            if self._move_toward(unit, hospital.lat, hospital.lon, dt_seconds):
+            if self._advance_along_route(unit, hospital.lat, hospital.lon, dt_seconds):
                 self.clear_call(call.call_id)
 
-    @staticmethod
-    def _move_toward(unit: Ambulance, target_lat: float, target_lon: float, dt_seconds: float) -> bool:
-        dist_km = haversine_km(unit.lat, unit.lon, target_lat, target_lon)
-        # Accelerated demo scale (6x real speed) so live unit movement is clearly visible in UI.
+    @classmethod
+    def _advance_along_route(
+        cls, unit: Ambulance, fallback_lat: float, fallback_lon: float, dt_seconds: float
+    ) -> bool:
         step_km = (max(20.0, unit.speed_kmh) / 3600.0) * dt_seconds * 6.0
+        while unit.route_points:
+            next_lat, next_lon = unit.route_points[0]
+            dist_km = haversine_km(unit.lat, unit.lon, next_lat, next_lon)
+            if dist_km <= step_km:
+                unit.heading_deg = bearing_degrees(unit.lat, unit.lon, next_lat, next_lon)
+                unit.lat, unit.lon = next_lat, next_lon
+                step_km -= dist_km
+                unit.route_points.pop(0)
+            else:
+                unit.heading_deg = bearing_degrees(unit.lat, unit.lon, next_lat, next_lon)
+                fraction = step_km / dist_km
+                unit.lat += (next_lat - unit.lat) * fraction
+                unit.lon += (next_lon - unit.lon) * fraction
+                if unit.route_eta_min is not None:
+                    rem = sum(
+                        haversine_km(a[0], a[1], b[0], b[1])
+                        for a, b in zip([(unit.lat, unit.lon), *unit.route_points], unit.route_points)
+                    )
+                    unit.route_eta_min = eta_minutes(rem, unit.speed_kmh)
+                return False
+        return cls._move_toward(unit, fallback_lat, fallback_lon, step_km)
+
+    @staticmethod
+    def _move_toward(unit: Ambulance, target_lat: float, target_lon: float, step_km: float) -> bool:
+        dist_km = haversine_km(unit.lat, unit.lon, target_lat, target_lon)
         unit.heading_deg = bearing_degrees(unit.lat, unit.lon, target_lat, target_lon)
         if dist_km <= step_km or dist_km < 0.05:
             unit.lat, unit.lon = target_lat, target_lon
