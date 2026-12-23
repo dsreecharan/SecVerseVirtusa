@@ -93,7 +93,8 @@ def test_operator_dispatch_ui_page_renders_and_dispatches(tmp_path, monkeypatch)
         window.dispatch_map.step_zoom(1)
         assert window.dispatch_map.zoom == 14
         initial_calls = window.calls_table.rowCount()
-        window.simulate_911_call()
+        assert "112" in window.cad_new_call.text()
+        window.simulate_112_call()
         assert window.calls_table.rowCount() == initial_calls + 1
         window.dispatch_selected_call()
         assert window.dispatch.find_call(window.selected_call_id).status == "Dispatched"

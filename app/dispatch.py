@@ -94,7 +94,7 @@ class EmergencyCall:
 
 @dataclass
 class DispatchCenter:
-    """Offline-capable 911 CAD state for ambulances, live calls, and nearby hospitals."""
+    """Offline-capable 112 CAD state for ambulances, live calls, and nearby hospitals."""
 
     calls: list[EmergencyCall] = field(default_factory=list)
     ambulances: list[Ambulance] = field(default_factory=list)
@@ -171,7 +171,7 @@ class DispatchCenter:
         )
 
     def add_incoming_call(self) -> EmergencyCall:
-        """Create and enqueue a new simulated 911 emergency call near the current sector center."""
+        """Create and enqueue a new simulated 112 emergency call near the current sector center."""
         priority, complaint, location, base_lat, base_lon = SAMPLE_INCIDENTS[
             self._sample_index % len(SAMPLE_INCIDENTS)
         ]

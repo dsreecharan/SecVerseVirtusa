@@ -513,7 +513,7 @@ class Window(QMainWindow):
         kpis = QHBoxLayout()
         kpis.setSpacing(10)
         for name, title, value in (
-            ("cad_calls", "Live 911 calls", "0"),
+            ("cad_calls", "Live 112 calls", "0"),
             ("cad_available", "Units available", "0"),
             ("cad_active", "Units active", "0"),
             ("cad_hospitals", "Open hospitals", "0"),
@@ -532,7 +532,7 @@ class Window(QMainWindow):
         self.map_search_btn = self.button("Search", self.search_map_location)
         self.cad_hospitals_btn = self.button("Refresh hospitals", self.load_real_hospitals)
         self.cad_toggle = self.button("Pause CAD", self.toggle_cad_feed)
-        self.cad_new_call = self.button("+ 911 Call", self.simulate_911_call)
+        self.cad_new_call = self.button("+ 112 Call", self.simulate_112_call)
         for btn in (self.map_search_btn, self.cad_hospitals_btn, self.cad_toggle, self.cad_new_call):
             toolbar.addWidget(btn)
         layout.addLayout(toolbar)
@@ -571,7 +571,7 @@ class Window(QMainWindow):
         inc_layout.setContentsMargins(14, 12, 14, 12)
         inc_layout.setSpacing(9)
         inc_layout.addWidget(label("Selected incident & routing", "Caption"))
-        self.dispatch_detail = label("Select a 911 call, ambulance, or hospital.", "Accent")
+        self.dispatch_detail = label("Select a 112 call, ambulance, or hospital.", "Accent")
         inc_layout.addWidget(self.dispatch_detail)
         inc_actions = QHBoxLayout()
         inc_actions.setSpacing(8)
@@ -584,7 +584,7 @@ class Window(QMainWindow):
         inc_layout.addLayout(inc_actions)
         right_col.addWidget(incident_card)
 
-        right_col.addWidget(label("Live 911 calls", "Section"))
+        right_col.addWidget(label("Live 112 calls", "Section"))
         self.calls_table = table(("Call", "Priority", "Incident & Location", "Status", "Unit"), 2)
         self.calls_table.itemSelectionChanged.connect(self.on_call_selected)
         right_col.addWidget(self.calls_table, 1)
@@ -1053,7 +1053,7 @@ class Window(QMainWindow):
             self.dispatch.set_unit_route(unit_id, leg, points, dist_km, eta_min)
             self.refresh_dispatch()
 
-    def simulate_911_call(self) -> None:
+    def simulate_112_call(self) -> None:
         call = self.dispatch.add_incoming_call()
         self.selected_call_id = call.call_id
         self.dispatch_map.set_view(call.lat, call.lon)
@@ -1176,7 +1176,7 @@ class Window(QMainWindow):
                 f"Unit: {ref_call.assigned_unit_id or 'None'}  •  Dest: {hosp_name} ({nearest_km:.1f} km, ~{nearest_eta} min)"
             )
         else:
-            self.dispatch_detail.setText("No active 911 calls in queue. Click 'Simulate 911 call' to test dispatch.")
+            self.dispatch_detail.setText("No active 112 calls in queue. Click '+ 112 Call' to test dispatch.")
         self.dispatch_map.set_state(self.dispatch, self.selected_call_id, self.selected_unit_id, self.selected_hospital_id)
 
     def create_demo_exchange_encounters(self) -> None:
