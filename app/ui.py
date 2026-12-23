@@ -11,8 +11,8 @@ from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTabWidget, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from app.dispatch import DispatchCenter
@@ -26,36 +26,79 @@ from app.worker import Worker
 PAGES = ("Overview", "Encounter timeline", "Voice intelligence", "Vitals & monitor",
          "Operator dispatch", "Patient records", "Reports & export", "System diagnostics", "Settings")
 STYLE = """
-QWidget { background: #111B28; color: #DFEAF3; font-family: 'Segoe UI'; font-size: 14px; }
-QLabel#Brand { color: #F0F7FC; font-size: 25px; font-weight: 650; }
-QLabel#Subtitle, QLabel#Caption { color: #9BADC0; }
-QLabel#Heading { font-size: 26px; font-weight: 650; color: #F2F7FC; }
-QLabel#Section { font-size: 16px; font-weight: 650; color: #F2F7FC; }
-QLabel#Metric { font-size: 23px; font-weight: 650; color: #F2F7FC; }
-QLabel#Accent { color: #75E0CD; font-weight: 650; }
-QLabel#Status { color: #75E0CD; padding: 8px 12px; background: #192B31; border-radius: 6px; }
-QLabel#Warning { color: #FFC484; }
-QFrame#Sidebar { background: #0B1420; border-right: 1px solid #26374B; }
+QWidget { background: #0E1722; color: #E2ECF5; font-family: 'Segoe UI'; font-size: 13.5px; }
+QLabel#Brand { color: #F4F9FD; font-size: 23px; font-weight: 700; letter-spacing: 0.3px; }
+QLabel#Subtitle, QLabel#Caption { color: #8FA5BC; font-size: 12.5px; }
+QLabel#Heading { font-size: 24px; font-weight: 700; color: #F4F9FD; }
+QLabel#Section { font-size: 14.5px; font-weight: 650; color: #E8F1F8; }
+QLabel#Metric { font-size: 21px; font-weight: 700; color: #F4F9FD; }
+QLabel#ChipValue { font-size: 17px; font-weight: 700; color: #F4F9FD; }
+QLabel#Accent { color: #75E0CD; font-weight: 600; }
+QLabel#Status { color: #75E0CD; padding: 7px 12px; background: #162B34; border: 1px solid #264B55; border-radius: 7px; font-weight: 600; }
+QLabel#Warning { color: #FFC484; background: #2B2219; border: 1px solid #594127; border-radius: 6px; padding: 7px 11px; }
+QFrame#Sidebar { background: #09111B; border-right: 1px solid #1E2E42; }
 QFrame#Sidebar QLabel { background: transparent; }
-QFrame#Card { background: #172434; border: 1px solid #2B3D52; border-radius: 9px; }
+QFrame#Card { background: #152232; border: 1px solid #25384E; border-radius: 10px; }
 QFrame#Card QLabel { background: transparent; }
+QFrame#Chip { background: #152232; border: 1px solid #25384E; border-radius: 8px; }
+QFrame#Chip QLabel { background: transparent; }
 QListWidget#Navigation { background: transparent; border: 0; outline: 0; }
-QListWidget::item { padding: 9px 12px; border-radius: 6px; }
-QListWidget::item:selected { background: #1D3944; color: #A2F0DF; }
+QListWidget::item { padding: 9px 12px; border-radius: 6px; border-left: 3px solid transparent; }
+QListWidget::item:hover { background: #132132; }
+QListWidget::item:selected { background: #16303B; color: #8EF0DC; border-left: 3px solid #59D5BE; font-weight: 600; }
 QListWidget#Navigation::item { margin: 2px 0; }
 QTableWidget, QListWidget, QPlainTextEdit, QScrollArea {
-    background: #132030; border: 1px solid #2B3D52; border-radius: 6px; }
-QTableWidget { gridline-color: #283C50; alternate-background-color: #19293B; }
-QTableWidget::item { padding: 5px; }
-QHeaderView::section { background: #1D2D40; color: #B6C8DA; padding: 9px; border: 0; }
-QLineEdit, QComboBox { background: #142232; border: 1px solid #3B5269; border-radius: 6px; padding: 8px; }
-QPushButton { background: #203348; border: 1px solid #405970; border-radius: 6px; padding: 8px 13px; }
-QPushButton#Primary { background: #25786D; border-color: #328C80; color: white; font-weight: 650; }
-QPushButton:hover, QPushButton#Primary:hover { background: #2A544F; }
-QPushButton:disabled { color: #7C8DA0; background: #172433; border-color: #293A4D; }
-QProgressBar { background: #25364C; border: 0; border-radius: 5px; min-height: 10px; max-height: 10px; }
+    background: #121E2D; border: 1px solid #25384E; border-radius: 8px; }
+QTableWidget { gridline-color: #203145; alternate-background-color: #162436; selection-background-color: #1C3D4D; }
+QTableWidget::item { padding: 6px 8px; }
+QHeaderView::section { background: #1A2A3D; color: #AEBFD1; padding: 8px 10px; border: 0; border-bottom: 1px solid #283C52; font-weight: 600; }
+QLineEdit, QComboBox {
+    background: #132030; border: 1px solid #324961; border-radius: 7px; padding: 7px 10px; min-height: 20px; }
+QLineEdit:focus, QComboBox:focus { border: 1px solid #59D5BE; }
+QComboBox::drop-down { border: 0; width: 24px; }
+QComboBox QAbstractItemView {
+    background: #132030; color: #E2ECF5; border: 1px solid #3B5269; border-radius: 6px;
+    selection-background-color: #1C3D4D; selection-color: #93F2DF; outline: 0; padding: 4px;
+}
+QPushButton {
+    background: #1D2E42; border: 1px solid #344C66; border-radius: 7px; padding: 7px 13px; font-weight: 500; }
+QPushButton:hover { background: #263C55; border-color: #4B6B8C; }
+QPushButton#Primary { background: #1E8275; border-color: #2AA393; color: white; font-weight: 650; }
+QPushButton#Primary:hover { background: #249A8B; border-color: #59D5BE; }
+QPushButton#Danger { background: #3D1F28; border-color: #703343; color: #FFB3BE; }
+QPushButton#Danger:hover { background: #522935; border-color: #9B4459; }
+QPushButton:disabled { color: #677A8E; background: #141F2C; border-color: #223142; }
+QTabWidget::pane { border: 1px solid #25384E; border-radius: 8px; background: #121E2D; top: -1px; }
+QTabBar::tab {
+    background: #152232; color: #9BB0C4; border: 1px solid #25384E; border-bottom: 0;
+    padding: 7px 14px; margin-right: 4px; border-top-left-radius: 7px; border-top-right-radius: 7px; font-weight: 600;
+}
+QTabBar::tab:selected { background: #1D3546; color: #8EF0DC; border-color: #36566E; }
+QSplitter::handle { background: #1D2C3E; border-radius: 2px; }
+QSplitter::handle:hover { background: #355873; }
+QProgressBar { background: #203145; border: 0; border-radius: 5px; min-height: 10px; max-height: 10px; }
 QProgressBar::chunk { background: #59D5BE; border-radius: 5px; }
+QScrollBar:vertical { background: #0E1722; width: 9px; margin: 2px; border-radius: 4px; }
+QScrollBar::handle:vertical { background: #2E445C; min-height: 24px; border-radius: 4px; }
+QScrollBar::handle:vertical:hover { background: #466587; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: #0E1722; height: 9px; margin: 2px; border-radius: 4px; }
+QScrollBar::handle:horizontal { background: #2E445C; min-width: 24px; border-radius: 4px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 """
+
+
+def chip(title: str, text: str) -> tuple[QFrame, QLabel]:
+    card = QFrame()
+    card.setObjectName("Chip")
+    row = QHBoxLayout(card)
+    row.setContentsMargins(13, 8, 13, 8)
+    row.setSpacing(10)
+    row.addWidget(label(title, "Caption"))
+    row.addStretch()
+    value = label(text, "ChipValue")
+    row.addWidget(value)
+    return card, value
 
 
 def label(text: str, role: str = "") -> QLabel:
@@ -455,68 +498,89 @@ class Window(QMainWindow):
     def build_dispatch(self) -> None:
         layout = self.page()
         kpis = QHBoxLayout()
+        kpis.setSpacing(10)
         for name, title, value in (
             ("cad_calls", "Live 911 calls", "0"),
             ("cad_available", "Units available", "0"),
             ("cad_active", "Units active", "0"),
             ("cad_hospitals", "Open hospitals", "0"),
         ):
-            card, metric = panel(title, value)
+            card, metric = chip(title, value)
             setattr(self, name + "_metric", metric)
             kpis.addWidget(card, 1)
         layout.addLayout(kpis)
 
         toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
         self.map_search = QLineEdit()
-        self.map_search.setPlaceholderText("Search city, area, or address (e.g., Madhapur, Bengaluru, Austin)")
+        self.map_search.setPlaceholderText("Search city, area, or hospital (e.g., Madhapur, Bengaluru, Austin)")
         self.map_search.returnPressed.connect(self.search_map_location)
-        toolbar.addWidget(self.map_search, 2)
-        self.map_search_btn = self.button("Go", self.search_map_location)
-        self.cad_hospitals_btn = self.button("Nearby hospitals", self.load_real_hospitals)
+        toolbar.addWidget(self.map_search, 1)
+        self.map_search_btn = self.button("Search", self.search_map_location)
+        self.cad_hospitals_btn = self.button("Refresh hospitals", self.load_real_hospitals)
         self.cad_toggle = self.button("Pause CAD", self.toggle_cad_feed)
-        self.cad_new_call = self.button("+ 911 call", self.simulate_911_call)
-        self.cad_dispatch_btn = self.button("Dispatch nearest", self.dispatch_selected_call, True)
-        self.cad_route_btn = self.button("Route hospital", self.route_to_selected_hospital)
-        self.cad_clear_btn = self.button("Clear", self.clear_selected_call)
-        for btn in (self.map_search_btn, self.cad_hospitals_btn, self.cad_toggle, self.cad_new_call,
-                    self.cad_dispatch_btn, self.cad_route_btn, self.cad_clear_btn):
+        self.cad_new_call = self.button("+ 911 Call", self.simulate_911_call)
+        for btn in (self.map_search_btn, self.cad_hospitals_btn, self.cad_toggle, self.cad_new_call):
             toolbar.addWidget(btn)
         layout.addLayout(toolbar)
 
-        top_split = QHBoxLayout()
-        map_col = QVBoxLayout()
+        main_split = QSplitter(Qt.Orientation.Horizontal)
+        main_split.setChildrenCollapsible(False)
+
+        left_split = QSplitter(Qt.Orientation.Vertical)
+        left_split.setChildrenCollapsible(False)
         self.dispatch_map = LiveMapWidget(self.settings.data / "map_tiles", live_network=self.live_map_network)
         self.dispatch_map.selected.connect(self.select_map_entity)
-        map_col.addWidget(self.dispatch_map, 1)
-        self.dispatch_detail = label("Select a 911 call, ambulance, or hospital.", "Accent")
-        map_col.addWidget(self.dispatch_detail)
-        top_split.addLayout(map_col, 3)
+        left_split.addWidget(self.dispatch_map)
 
-        calls_col = QVBoxLayout()
-        calls_col.addWidget(label("Live 911 calls", "Section"))
-        self.calls_table = table(("Call", "Priority", "Complaint", "Status", "Unit"), 2)
-        self.calls_table.itemSelectionChanged.connect(self.on_call_selected)
-        calls_col.addWidget(self.calls_table, 1)
-        top_split.addLayout(calls_col, 2)
-        layout.addLayout(top_split, 3)
-
-        bottom_split = QHBoxLayout()
-        fleet_col = QVBoxLayout()
-        fleet_col.addWidget(label("Live ambulances", "Section"))
+        self.dispatch_tabs = QTabWidget()
         self.units_table = table(("Unit", "Tier", "Status", "Speed", "Assigned", "ETA"), 4)
-        self.units_table.setMaximumHeight(175)
         self.units_table.itemSelectionChanged.connect(self.on_unit_selected)
-        fleet_col.addWidget(self.units_table, 1)
-        bottom_split.addLayout(fleet_col, 1)
+        self.dispatch_tabs.addTab(self.units_table, "Live Ambulances")
 
-        hosp_col = QVBoxLayout()
-        hosp_col.addWidget(label("Nearby hospitals (from selected call)", "Section"))
         self.hospitals_table = table(("Hospital", "Capability", "Status", "ED / ICU", "Dist", "ETA"), 0)
-        self.hospitals_table.setMaximumHeight(175)
         self.hospitals_table.itemSelectionChanged.connect(self.on_hospital_selected)
-        hosp_col.addWidget(self.hospitals_table, 1)
-        bottom_split.addLayout(hosp_col, 1)
-        layout.addLayout(bottom_split, 2)
+        self.dispatch_tabs.addTab(self.hospitals_table, "Nearby Hospitals")
+        left_split.addWidget(self.dispatch_tabs)
+        left_split.setStretchFactor(0, 3)
+        left_split.setStretchFactor(1, 2)
+        left_split.setSizes([360, 190])
+        main_split.addWidget(left_split)
+
+        right_pane = QWidget()
+        right_col = QVBoxLayout(right_pane)
+        right_col.setContentsMargins(6, 0, 0, 0)
+        right_col.setSpacing(10)
+
+        incident_card = QFrame()
+        incident_card.setObjectName("Card")
+        inc_layout = QVBoxLayout(incident_card)
+        inc_layout.setContentsMargins(14, 12, 14, 12)
+        inc_layout.setSpacing(9)
+        inc_layout.addWidget(label("Selected incident & routing", "Caption"))
+        self.dispatch_detail = label("Select a 911 call, ambulance, or hospital.", "Accent")
+        inc_layout.addWidget(self.dispatch_detail)
+        inc_actions = QHBoxLayout()
+        inc_actions.setSpacing(8)
+        self.cad_dispatch_btn = self.button("Dispatch nearest", self.dispatch_selected_call, True)
+        self.cad_route_btn = self.button("Route hospital", self.route_to_selected_hospital)
+        self.cad_clear_btn = self.button("Clear", self.clear_selected_call)
+        self.cad_clear_btn.setObjectName("Danger")
+        for btn in (self.cad_dispatch_btn, self.cad_route_btn, self.cad_clear_btn):
+            inc_actions.addWidget(btn)
+        inc_layout.addLayout(inc_actions)
+        right_col.addWidget(incident_card)
+
+        right_col.addWidget(label("Live 911 calls", "Section"))
+        self.calls_table = table(("Call", "Priority", "Incident & Location", "Status", "Unit"), 2)
+        self.calls_table.itemSelectionChanged.connect(self.on_call_selected)
+        right_col.addWidget(self.calls_table, 1)
+        main_split.addWidget(right_pane)
+
+        main_split.setStretchFactor(0, 3)
+        main_split.setStretchFactor(1, 2)
+        main_split.setSizes([600, 370])
+        layout.addWidget(main_split, 1)
 
     def build_records(self) -> None:
         layout = self.page()
@@ -568,8 +632,13 @@ class Window(QMainWindow):
 
     def build_settings(self, listen: bool) -> None:
         layout = self.page()
+        card = QFrame()
+        card.setObjectName("Card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(22, 20, 22, 20)
         settings = QGridLayout()
-        settings.setVerticalSpacing(15)
+        settings.setHorizontalSpacing(22)
+        settings.setVerticalSpacing(14)
         self.mic_enabled = QCheckBox("Enable wake-word listening")
         self.mic_enabled.setChecked(listen)
         self.mic_enabled.toggled.connect(lambda enabled: self.worker.submit("toggle_mic", enabled))
@@ -591,7 +660,8 @@ class Window(QMainWindow):
             settings.addWidget(label(name, "Caption"), i, 0)
             settings.addWidget(value, i, 1)
         settings.setColumnStretch(1, 1)
-        layout.addLayout(settings)
+        card_layout.addLayout(settings)
+        layout.addWidget(card)
         layout.addStretch()
 
     def connect_worker(self) -> None:

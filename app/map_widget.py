@@ -343,7 +343,7 @@ class LiveMapWidget(QWidget):
             painter.setPen(QColor("#FFFFFF"))
             painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
             painter.drawText(QRectF(pt.x() - 9, pt.y() - 9, 18, 18), Qt.AlignmentFlag.AlignCenter, "H")
-            short_name = " ".join(hospital.name.split()[:2])
+            short_name = " ".join(hospital.name.split()[:2])[:18]
             self._draw_pill_label(painter, pt.x() + 12, pt.y() - 9, f"{short_name} · {hospital.ed_beds_free} ED", bg)
 
     def _draw_calls(self, painter: QPainter) -> None:

@@ -82,8 +82,9 @@ def test_operator_dispatch_ui_page_renders_and_dispatches(tmp_path, monkeypatch)
         window.stack.setCurrentIndex(4)
         window.show()
         application.processEvents()
-        assert window.dispatch_map.geometry().bottom() <= window.dispatch_detail.geometry().top()
-        assert window.dispatch_detail.geometry().bottom() <= window.units_table.geometry().top()
+        assert window.dispatch_map.height() >= 210
+        assert window.dispatch_map.geometry().bottom() <= window.dispatch_tabs.geometry().top()
+        assert window.dispatch_detail.parentWidget().geometry().bottom() <= window.calls_table.geometry().top()
         assert window.calls_table.rowCount() >= 4
         assert window.units_table.rowCount() == 5
         assert window.hospitals_table.rowCount() == 5
