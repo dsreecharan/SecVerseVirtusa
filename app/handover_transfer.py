@@ -296,3 +296,66 @@ class RelayClient:
         if not isinstance(data, dict):
             raise ValueError("The relay returned an invalid response.")
         return data
+
+
+def auto_deliver_handover(
+    outbox: Outbox,
+    client: RelayClient,
+    encounter: str,
+    facility: str,
+    hospital_tokens: dict[str, str] | None = None,
+) -> dict | None:
+    """Queue, sync, and automatically complete simulated hospital consent & import when authorized."""
+    outbox.queue(encounter, facility)
+    outbox.sync(client)
+    tokens = hospital_tokens or {}
+    row = next((item for item in outbox.rows() if item["encounter"] == encounter), None)
+    if not row:
+        return None
+    target_facility = row["facility"]
+    token = tokens.get(target_facility)
+    if not token:
+        return row
+    hospital = RelayClient(client.url, token)
+    mode = FACILITIES[target_facility][1]
+    version = row["version"]
+    state = row["state"]
+    if mode == "fhir":
+        if state == "awaiting_request":
+            hospital.call("POST", f"/api/inbox/{encounter}/request", {"version": version})
+            outbox.sync(client)
+            row = next((item for item in outbox.rows() if item["encounter"] == encounter), row)
+            state = row["state"]
+        if state == "consent_requested":
+            outbox.approve(client, encounter, version)
+            outbox.sync(client)
+            row = next((item for item in outbox.rows() if item["encounter"] == encounter), row)
+            state = row["state"]
+        if state == "available":
+            hospital.call("POST", f"/api/inbox/{encounter}/fhir", {"version": version})
+            state = "retrieved"
+        if state == "retrieved":
+            hospital.call("POST", f"/api/inbox/{encounter}/import", {"version": version})
+            outbox.sync(client)
+    else:
+        if state == "available":
+            with requests.Session() as session:
+                session.trust_env = False
+                pdf_resp = session.post(
+                    f"{client.url}/api/inbox/{encounter}/pdf",
+                    json={"version": version},
+                    timeout=(2, 4),
+                    allow_redirects=False,
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            if pdf_resp.status_code >= 300 or not pdf_resp.content.startswith(b"%PDF-"):
+                raise RelayRejected(pdf_resp.status_code)
+            state = "retrieved"
+        if state == "retrieved":
+            hospital.call(
+                "POST",
+                f"/api/inbox/{encounter}/accept",
+                {"version": version, "receipt": f"HMIS-PDF-{encounter[:8].upper()}"},
+            )
+            outbox.sync(client)
+    return next((item for item in outbox.rows() if item["encounter"] == encounter), row)

@@ -53,6 +53,7 @@ class Hospital:
     icu_beds_free: int
     status: str = "Open"
     source: str = "Built-in sector"
+    exchange_facility: str = "demo-fhir"
 
 
 @dataclass
@@ -110,11 +111,16 @@ class DispatchCenter:
     def demo(cls) -> DispatchCenter:
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         hospitals = [
-            Hospital("HOSP-01", "Medicover Hospitals Madhapur", "Level I Trauma · PCI", 17.4486, 78.3806, 6, 3, "Open"),
-            Hospital("HOSP-02", "Apollo Hospitals Jubilee Hills", "Tertiary · Cardiac/Stroke", 17.4159, 78.4136, 4, 2, "Open"),
-            Hospital("HOSP-03", "KIMS Hospitals Kondapur", "Level II Trauma · ED", 17.4658, 78.3679, 2, 1, "Busy"),
-            Hospital("HOSP-04", "CARE Hospitals HITEC City", "Acute Care · PCI", 17.4347, 78.3741, 5, 2, "Open"),
-            Hospital("HOSP-05", "Yashoda Hospitals HITEC", "Multi-Specialty ED", 17.4547, 78.3728, 0, 0, "Divert"),
+            Hospital("HOSP-01", "Medicover Hospitals Madhapur", "Level I Trauma · PCI", 17.4486, 78.3806, 6, 3, "Open",
+                     exchange_facility="demo-fhir"),
+            Hospital("HOSP-02", "Apollo Hospitals Jubilee Hills", "Tertiary · Cardiac/Stroke", 17.4159, 78.4136, 4, 2, "Open",
+                     exchange_facility="demo-fhir"),
+            Hospital("HOSP-03", "KIMS Hospitals Kondapur", "Level II Trauma · ED", 17.4658, 78.3679, 2, 1, "Busy",
+                     exchange_facility="demo-pdf"),
+            Hospital("HOSP-04", "CARE Hospitals HITEC City", "Acute Care · PCI", 17.4347, 78.3741, 5, 2, "Open",
+                     exchange_facility="demo-fhir"),
+            Hospital("HOSP-05", "Yashoda Hospitals HITEC", "Multi-Specialty ED", 17.4547, 78.3728, 0, 0, "Divert",
+                     exchange_facility="demo-pdf"),
         ]
         ambulances = [
             Ambulance("ALS-101", "ALS", "Paramedic / EMT-P", 17.4552, 78.3910, 17.4552, 78.3910,
@@ -148,6 +154,21 @@ class DispatchCenter:
 
     def find_hospital(self, hospital_id: str | None) -> Hospital | None:
         return next((item for item in self.hospitals if item.hospital_id == hospital_id), None)
+
+    def handover_target(self, call_id: str | None = None, hospital_id: str | None = None) -> tuple[Hospital | None, str]:
+        """Resolve the destination hospital and relay facility profile for a dispatch call."""
+        call = self.find_call(call_id)
+        hospital = None
+        if call and call.hospital_id:
+            hospital = self.find_hospital(call.hospital_id)
+        if hospital is None and hospital_id:
+            hospital = self.find_hospital(hospital_id)
+        if hospital is None and call:
+            hospital = self.nearby_hospitals(call.lat, call.lon)[0][0]
+        if hospital is None and self.hospitals:
+            hospital = next((item for item in self.hospitals if item.status != "Divert"), self.hospitals[0])
+        facility = hospital.exchange_facility if hospital else "demo-fhir"
+        return hospital, facility
 
     def nearby_hospitals(self, lat: float, lon: float) -> list[tuple[Hospital, float, int]]:
         """Return hospitals sorted by distance from (lat, lon), preferring non-divert on ties."""
@@ -212,6 +233,7 @@ class DispatchCenter:
                 icu_beds_free=icu,
                 status=status,
                 source="OpenStreetMap",
+                exchange_facility="demo-pdf" if index % 3 == 2 else "demo-fhir",
             ))
         self.hospitals = updated
         for call in self.calls:

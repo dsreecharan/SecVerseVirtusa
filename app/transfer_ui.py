@@ -1,18 +1,20 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFormLayout, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
-from app.handover_transfer import FACILITIES, Outbox, RelayClient, local_hospital_tokens
+from app.handover_transfer import FACILITIES, Outbox, RelayClient, auto_deliver_handover, local_hospital_tokens
 from app.storage import Store
 from app.ui_components import card, label
 
 
 class TransferPanel(QWidget):
+    transfer_finished = Signal(str, object, str)
+
     STATES = {
         "queued": "Queued on this workstation",
         "awaiting_request": "Waiting for the hospital to request the handover",
@@ -31,6 +33,8 @@ class TransferPanel(QWidget):
         self.hospital_tokens = local_hospital_tokens(configuration)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="handover")
         self.future = None
+        self.pending_operation = None
+        self.dispatch_hospital_name = ""
         self.rows = {}
         self.preferred = None
         self.confirming = False
@@ -40,6 +44,9 @@ class TransferPanel(QWidget):
         layout.setSpacing(12)
         transfer, transfer_layout = card()
         transfer_layout.addWidget(label("Transfer a reviewed handover", "Section"))
+        self.dispatch_banner = label("", "Caption")
+        self.dispatch_banner.hide()
+        transfer_layout.addWidget(self.dispatch_banner)
         fields = QFormLayout()
         fields.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.encounter = QComboBox()
@@ -55,11 +62,12 @@ class TransferPanel(QWidget):
         fields.addRow("Destination", self.facility)
         transfer_layout.addLayout(fields)
         controls = QHBoxLayout()
+        self.auto_deliver_btn = self.button("1-click send & deliver", self.send_and_deliver)
+        self.auto_deliver_btn.setObjectName("Primary")
         self.queue = self.button("Queue transfer", self.queue_transfer)
-        self.queue.setObjectName("Primary")
         self.approve = self.button("Approve simulated consent", self.approve_request)
         self.sync = self.button("Sync now", self.start)
-        for button in (self.queue, self.approve, self.sync):
+        for button in (self.auto_deliver_btn, self.queue, self.approve, self.sync):
             controls.addWidget(button)
         controls.addStretch()
         transfer_layout.addLayout(controls)
@@ -135,12 +143,51 @@ class TransferPanel(QWidget):
         self.preferred = encounter
         self.start()
 
+    def set_dispatch_destination(self, dispatch_hospital: str, facility_code: str) -> None:
+        if facility_code not in FACILITIES:
+            return
+        self.dispatch_hospital_name = dispatch_hospital
+        name, mode = FACILITIES[facility_code]
+        self.dispatch_banner.setText(
+            f"Linked from 112 Dispatch: {dispatch_hospital}  →  {name} ({mode.upper()})"
+        )
+        self.dispatch_banner.show()
+        encounter = self.encounter.currentData()
+        if self.future is None and not self.rows.get(encounter):
+            target_idx = self.facility.findData(facility_code)
+            if target_idx >= 0 and self.facility.currentIndex() != target_idx:
+                with QSignalBlocker(self.facility):
+                    self.facility.setCurrentIndex(target_idx)
+                self.render()
+
+    def send_and_deliver(
+        self,
+        _checked=False,
+        *,
+        encounter_id: str | None = None,
+        facility_code: str | None = None,
+    ) -> None:
+        encounter = encounter_id or self.encounter.currentData()
+        facility = facility_code or self.facility.currentData()
+        if not encounter or facility not in FACILITIES:
+            return
+        self.preferred = encounter
+        operation = ("auto_deliver", encounter, facility)
+        if self.future is not None or self.confirming:
+            self.pending_operation = operation
+            return
+        self.start(operation=operation)
+
     def start(self, _checked=False, *, operation=None):
         if self.future is not None or self.confirming:
+            if operation:
+                self.pending_operation = operation
             return
         if operation:
             self.show_feedback("")
+        target_id = operation[1] if operation else ""
         self.future = self.executor.submit(self.run_job, operation)
+        self._last_op_encounter = target_id
         self.poller.start(100)
         self.render()
 
@@ -152,11 +199,14 @@ class TransferPanel(QWidget):
             try:
                 if action == "queue":
                     outbox.queue(encounter, value)
+                elif action == "auto_deliver":
+                    auto_deliver_handover(outbox, self.client, encounter, value, self.hospital_tokens)
                 else:
                     outbox.approve(self.client, encounter, value)
             except (KeyError, ValueError, OSError, RuntimeError) as problem:
                 error = str(problem)
-        outbox.sync(self.client)
+        if not operation or operation[0] != "auto_deliver" or error:
+            outbox.sync(self.client)
         records = [record for record in Store(self.data).records()
                    if record["status"] == "closed" and record["patient"].get("synthetic")]
         return records, outbox.rows(), error
@@ -166,11 +216,13 @@ class TransferPanel(QWidget):
             return
         self.poller.stop()
         future, self.future = self.future, None
+        target_id = getattr(self, "_last_op_encounter", "")
         try:
             records, rows, error = future.result()
         except Exception as problem:
             self.show_feedback(f"Transfer workspace unavailable. {problem}")
             self.render()
+            self.transfer_finished.emit(target_id, None, str(problem))
             return
         self.rows = {row["encounter"]: row for row in rows}
         previous = self.encounter.currentData()
@@ -192,6 +244,11 @@ class TransferPanel(QWidget):
         if error:
             self.show_feedback(error)
         self.render()
+        emitted_row = self.rows.get(target_id or self.encounter.currentData())
+        self.transfer_finished.emit(target_id or (self.encounter.currentData() or ""), emitted_row, error)
+        if self.pending_operation is not None:
+            queued_op, self.pending_operation = self.pending_operation, None
+            self.start(operation=queued_op)
 
     def select_record(self):
         self.facility.setCurrentIndex(-1)
@@ -210,7 +267,9 @@ class TransferPanel(QWidget):
             with QSignalBlocker(self.facility):
                 self.facility.setCurrentIndex(self.facility.findData(row["facility"]))
         self.facility.setEnabled(idle and bool(encounter) and row is None)
-        self.queue.setEnabled(idle and bool(encounter) and bool(self.facility.currentData()))
+        can_send = idle and bool(encounter) and bool(self.facility.currentData())
+        self.auto_deliver_btn.setEnabled(can_send)
+        self.queue.setEnabled(can_send)
         self.sync.setEnabled(idle)
         self.queue.setText("Queue update" if row else "Queue transfer")
         needs_consent = bool(row and row["state"] == "consent_requested")

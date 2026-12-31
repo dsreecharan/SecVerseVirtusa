@@ -19,10 +19,10 @@ from PySide6.QtWidgets import (
 
 from app.dispatch import DispatchCenter
 from app.encounters import PENDING, describe, utterance_capture_times
-from app.handover_transfer import LOCAL_RELAY_CREDENTIALS, transfer_configuration
+from app.handover_transfer import FACILITIES, LOCAL_RELAY_CREDENTIALS, transfer_configuration
 from app.map_services import nominatim_search, osrm_driving_route, overpass_nearby_hospitals
 from app.map_widget import LiveMapWidget
-from app.reporting import clinical_clock, timeline_order
+from app.reporting import clinical_clock, report_status, timeline_order
 from app.settings import Settings
 from app.storage import Store
 from app.transfer_relay import RelayServer, RelayStore
@@ -182,6 +182,9 @@ class Window(QMainWindow):
         self.transfer_panel = None
         self._embedded_relay = None
         self._embedded_relay_thread = None
+        self._last_auto_transferred_key = None
+        self._dispatch_routed = False
+        self._reviewed_closed_cache: dict[str, bool] = {}
         self.history_path = None
         self.report_pages = 0
         self.report_index = 0
@@ -741,6 +744,16 @@ class Window(QMainWindow):
         self.cad_route_btn = self.make_button("Route hospital", "heart-pulse", self.route_to_selected_hospital)
         self.cad_clear_btn = self.make_button("Clear", "x", self.clear_selected_call)
         inc_layout.addLayout(row_layout(self.cad_dispatch_btn, self.cad_route_btn, self.cad_clear_btn))
+        self.dispatch_handover_status = label("Hospital handover: closes & auto-transfers to routed hospital", "Caption")
+        self.dispatch_handover_status.setWordWrap(True)
+        inc_layout.addWidget(self.dispatch_handover_status)
+        handover_row = QHBoxLayout()
+        self.cad_handover_btn = self.make_button("Send handover to hospital", "file-text", self.send_dispatch_handover, primary=True)
+        self.auto_transfer_check = QCheckBox("Auto-send on close")
+        self.auto_transfer_check.setChecked(True)
+        handover_row.addWidget(self.cad_handover_btn)
+        handover_row.addWidget(self.auto_transfer_check, 1)
+        inc_layout.addLayout(handover_row)
         right_col.addWidget(incident_card)
 
         right_col.addWidget(label("Live 112 calls", "Section"))
@@ -883,6 +896,7 @@ class Window(QMainWindow):
             configuration = self._start_embedded_relay()
         if configuration:
             self.transfer_panel = TransferPanel(self, self.settings.data, configuration)
+            self.transfer_panel.transfer_finished.connect(self._on_dispatch_transfer_finished)
             layout.addWidget(self.transfer_panel)
             demo_card, demo_layout = card()
             demo_row = QHBoxLayout()
@@ -1188,6 +1202,18 @@ class Window(QMainWindow):
         self.tick()
         self.refresh_voice()
         self._refresh_manual_controls()
+        if record and record.get("status") == "closed" and report_status(record) == "REVIEWED":
+            key = (record["id"], record.get("revision", 0))
+            if (key != self._last_auto_transferred_key and hasattr(self, "auto_transfer_check")
+                    and self.auto_transfer_check.isChecked() and self.transfer_panel is not None):
+                existing = self.transfer_panel.rows.get(record["id"])
+                facility_code = (existing["facility"] if existing else
+                                 self.transfer_panel.facility.currentData() if self.transfer_panel.facility.currentData() else
+                                 self.dispatch.handover_target(self.selected_call_id, self.selected_hospital_id)[1]
+                                 if self._dispatch_routed else None)
+                if facility_code:
+                    self._last_auto_transferred_key = key
+                    self.transfer_panel.send_and_deliver(encounter_id=record["id"], facility_code=facility_code)
         utterances = record.get("utterances", ()) if record else ()
         latest = utterances[-1]["id"] if utterances else None
         entities = sorted({(part["kind"].capitalize(), part["label"], part["text"])
@@ -1566,6 +1592,7 @@ class Window(QMainWindow):
             unit, hospital = result
             self.selected_unit_id = unit.unit_id
             self.selected_hospital_id = hospital.hospital_id
+            self._dispatch_routed = True
             if call := self.dispatch.find_call(self.selected_call_id):
                 self._request_route(unit.unit_id, "to_call", unit.lat, unit.lon, call.lat, call.lon)
                 self._request_route(unit.unit_id, "to_hospital", call.lat, call.lon, hospital.lat, hospital.lon)
@@ -1578,6 +1605,7 @@ class Window(QMainWindow):
             if not self.dispatch.assign_hospital(self.selected_call_id, self.selected_hospital_id):
                 self.show_problem("Selected hospital is on divert or no active call is selected.")
             else:
+                self._dispatch_routed = True
                 self._fetch_active_routes()
         self.refresh_dispatch()
 
@@ -1595,6 +1623,7 @@ class Window(QMainWindow):
                 self.selected_call_id = unit.assigned_call_id
         elif kind == "hospital":
             self.selected_hospital_id = identifier
+            self._dispatch_routed = True
         self.refresh_dispatch()
 
     def on_call_selected(self) -> None:
@@ -1613,6 +1642,7 @@ class Window(QMainWindow):
         item = self.hospitals_table.item(self.hospitals_table.currentRow(), 0)
         if item and self.hospitals_table.selectedItems():
             self.selected_hospital_id = item.data(Qt.ItemDataRole.UserRole)
+            self._dispatch_routed = True
             self.refresh_dispatch()
 
     @staticmethod
@@ -1669,14 +1699,99 @@ class Window(QMainWindow):
 
         if ref_call:
             nearest_h, nearest_km, nearest_eta = ranked[0]
-            hosp_name = (self.dispatch.find_hospital(ref_call.hospital_id) or nearest_h).name
+            hosp = self.dispatch.find_hospital(ref_call.hospital_id) or nearest_h
             self.dispatch_detail.setText(
                 f"{ref_call.call_id} ({ref_call.priority})  •  {ref_call.location}  •  "
-                f"Unit: {ref_call.assigned_unit_id or 'None'}  •  Dest: {hosp_name} ({nearest_km:.1f} km, ~{nearest_eta} min)"
+                f"Unit: {ref_call.assigned_unit_id or 'None'}  •  Dest: {hosp.name} ({nearest_km:.1f} km, ~{nearest_eta} min)"
             )
         else:
             self.dispatch_detail.setText("No active 112 calls in queue. Click '+ 112 Call' to test dispatch.")
+        self._sync_dispatch_handover()
         self.dispatch_map.set_state(self.dispatch, self.selected_call_id, self.selected_unit_id, self.selected_hospital_id)
+
+    def _latest_reviewed_closed_encounter(self) -> dict | None:
+        if (self.current and self.current.get("status") == "closed"
+                and self.current.get("patient", {}).get("synthetic")
+                and "events" in self.current):
+            if report_status(self.current) == "REVIEWED":
+                self._reviewed_closed_cache[self.current["id"]] = True
+                return self.current
+            self._reviewed_closed_cache[self.current["id"]] = False
+        store: Store | None = None
+        for record in self.record_list:
+            if not record or record.get("status") != "closed" or not record.get("patient", {}).get("synthetic"):
+                continue
+            identifier = record["id"]
+            if "events" in record:
+                if report_status(record) == "REVIEWED":
+                    return record
+                continue
+            if identifier in self._reviewed_closed_cache:
+                if self._reviewed_closed_cache[identifier]:
+                    return record
+                continue
+            store = store or (self.worker.service.store if hasattr(self.worker, "service") else Store(self.settings.data))
+            try:
+                full = store.get(identifier)
+            except (KeyError, ValueError, sqlite3.Error):
+                continue
+            reviewed = report_status(full) == "REVIEWED"
+            self._reviewed_closed_cache[identifier] = reviewed
+            if reviewed:
+                return full
+        return None
+
+    def _sync_dispatch_handover(self) -> None:
+        hosp, facility_code = self.dispatch.handover_target(self.selected_call_id, self.selected_hospital_id)
+        mode_name, mode = FACILITIES[facility_code]
+        target_label = f"{hosp.name} ({mode.upper()})" if hosp else f"{mode_name} ({mode.upper()})"
+        if self.transfer_panel and hosp and self._dispatch_routed:
+            self.transfer_panel.set_dispatch_destination(hosp.name, facility_code)
+        closed = self._latest_reviewed_closed_encounter()
+        if not self.transfer_panel:
+            self.cad_handover_btn.setEnabled(False)
+            self.dispatch_handover_status.setText(f"Target: {target_label}  ·  Start relay to send handover")
+            return
+        self.cad_handover_btn.setEnabled(closed is not None)
+        if closed:
+            row = self.transfer_panel.rows.get(closed["id"])
+            if row:
+                state_text = self.transfer_panel.STATES.get(row["state"], row["state"])
+                receipt = f"  ·  {row['message']}" if row.get("message") else ""
+                self.dispatch_handover_status.setText(
+                    f"Handover {closed['patient']['id']} → {FACILITIES[row['facility']][0]}: {state_text}{receipt}"
+                )
+            else:
+                self.dispatch_handover_status.setText(
+                    f"Ready: {closed['patient']['id']} → {target_label}"
+                )
+        elif self.current and self.current.get("status") != "closed":
+            self.dispatch_handover_status.setText(
+                f"Active {self.current['patient']['id']} → {target_label} (auto-sends on encounter close)"
+            )
+        else:
+            self.dispatch_handover_status.setText(
+                f"Target: {target_label}  ·  Close a reviewed encounter to send handover"
+            )
+
+    def send_dispatch_handover(self) -> None:
+        if not self.transfer_panel:
+            return
+        closed = self._latest_reviewed_closed_encounter()
+        if not closed:
+            self.show_problem("Close and confirm a synthetic encounter before sending its hospital handover.")
+            return
+        hosp, facility_code = self.dispatch.handover_target(self.selected_call_id, self.selected_hospital_id)
+        existing = self.transfer_panel.rows.get(closed["id"])
+        target_facility = existing["facility"] if existing else facility_code
+        hosp_name = hosp.name if hosp else FACILITIES[target_facility][0]
+        self.dispatch_handover_status.setText(f"Sending {closed['patient']['id']} to {hosp_name}…")
+        self.transfer_panel.send_and_deliver(encounter_id=closed["id"], facility_code=target_facility)
+
+    def _on_dispatch_transfer_finished(self, encounter_id: str, row, error: str) -> None:
+        if error:
+            self.dispatch_handover_status.setText(f"Handover transfer issue: {error}")
+        self._sync_dispatch_handover()
 
     # ── Records, Reports & Diagnostics ───────────────────────────────────────────────────
 
@@ -1685,6 +1800,8 @@ class Window(QMainWindow):
             if incoming == self.record_list:
                 return
             self.record_list = incoming
+            self._reviewed_closed_cache.clear()
+            self._sync_dispatch_handover()
         current = self.saved.currentItem()
         selected = current.data(Qt.ItemDataRole.UserRole) if current else None
         self.saved.blockSignals(True)

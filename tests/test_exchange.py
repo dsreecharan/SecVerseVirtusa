@@ -181,3 +181,80 @@ def test_hospital_exchange_ui_workflow(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         thread.join()
+
+
+def test_dispatch_linked_auto_handover_for_fhir_and_pdf(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app.encounters import Encounters
+    from app.handover_transfer import LOCAL_RELAY_CREDENTIALS, Outbox, RelayClient, auto_deliver_handover
+    from app.transfer_relay import RelayServer, RelayStore
+    from app.ui import DISPATCH_PAGE, Window
+    from scripts.handover_demo import CREDENTIALS_FILE, credentials, seed_encounter
+
+    auth = credentials(tmp_path)
+    relay_store = RelayStore(tmp_path / "relay.sqlite3", bytes.fromhex(auth["key"]))
+    server = RelayServer(0, relay_store, auth["sender"], auth["hospitals"])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("SECVERSE_RELAY_URL", url)
+        monkeypatch.setenv("SECVERSE_RELAY_TOKEN", auth["sender"])
+        monkeypatch.setenv(LOCAL_RELAY_CREDENTIALS, str(tmp_path / CREDENTIALS_FILE))
+
+        # 1. Verify direct automated helper works for PDF hospital (e.g. KIMS -> demo-pdf)
+        pdf_data = tmp_path / "pdf_work"
+        pdf_store = Store(pdf_data)
+        seed_encounter(pdf_store)
+        pdf_enc_id = pdf_store.records()[0]["id"]
+        row = auto_deliver_handover(
+            Outbox(pdf_data), RelayClient(url, auth["sender"]), pdf_enc_id, "demo-pdf", auth["hospitals"]
+        )
+        assert row is not None
+        assert row["state"] == "accepted"
+        assert row["facility"] == "demo-pdf"
+        assert row["message"].startswith("Receipt HMIS-PDF-")
+
+        # 2. Verify Dispatch auto-targets FHIR/PDF hospitals & sends closed encounter in 1 click
+        app = QApplication.instance() or QApplication([])
+        desktop_data = tmp_path / "desktop_dispatch"
+        desktop_store = Store(desktop_data)
+        wf = Encounters(desktop_store, lambda _: [])
+        for phrase in (
+            "Start a new encounter",
+            "At 14:15 aspirin 300 mg was given orally.",
+            "Confirm",
+            "Close encounter",
+            "Confirm close",
+        ):
+            wf.handle(phrase)
+        closed_record = desktop_store.get(wf.last_id)
+
+        window = Window(replace(Settings.local(), data=desktop_data), listen=False, start_worker=False)
+        try:
+            window.navigate(DISPATCH_PAGE)
+            # Route call to HOSP-01 (Medicover -> demo-fhir)
+            window.selected_hospital_id = "HOSP-01"
+            window.route_to_selected_hospital()
+            assert window.transfer_panel.facility.currentData() == "demo-fhir"
+            assert "Medicover Hospitals Madhapur" in window.transfer_panel.dispatch_banner.text()
+
+            # Trigger auto-transfer on closed encounter via update_snapshot
+            window.update_snapshot(closed_record)
+            for _ in range(60):
+                app.processEvents()
+                if (window.transfer_panel.rows.get(closed_record["id"], {}).get("state") == "accepted"
+                        and window.transfer_panel.future is None):
+                    break
+                threading.Event().wait(0.05)
+            delivered = window.transfer_panel.rows.get(closed_record["id"])
+            assert delivered is not None
+            assert delivered["state"] == "accepted"
+            assert f"SIM-CHART-{closed_record['id']}" in delivered["message"]
+            assert "SIM-CHART-" in window.dispatch_handover_status.text()
+        finally:
+            window.close()
+    finally:
+        server.shutdown()
+        thread.join()
