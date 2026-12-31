@@ -129,9 +129,21 @@ class Whisper:
     def _decode(self, samples: np.ndarray) -> tuple[dict, ...]:
         segments, _ = self.model.transcribe(samples, language="en", beam_size=3, vad_filter=False,
                                             condition_on_previous_text=False, hotwords=CLINICAL_HOTWORDS)
-        return tuple({"start_seconds": float(segment.start), "end_seconds": float(segment.end), "text": segment.text.strip(),
-                      "asr_average_log_probability": float(segment.avg_logprob)}
-                     for segment in segments if segment.text.strip())
+        kept = []
+        for segment in segments:
+            text = segment.text.strip()
+            if not text:
+                continue
+            no_speech = float(getattr(segment, "no_speech_prob", 0.0) or 0.0)
+            if no_speech > 0.72 and float(segment.avg_logprob) < -0.95:
+                continue
+            kept.append({
+                "start_seconds": float(segment.start),
+                "end_seconds": float(segment.end),
+                "text": text,
+                "asr_average_log_probability": float(segment.avg_logprob),
+            })
+        return tuple(kept)
 
 
 class Piper:

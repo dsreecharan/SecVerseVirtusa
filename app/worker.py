@@ -79,8 +79,26 @@ class Worker(QThread):
     def run(self) -> None:
         try:
             self.service = VoiceService(self.settings, self.state.emit, defer_clinical=True)
-            self.segmenter = Segmenter(self.service.vad, self.settings.silence_seconds)
-            self.standby_segmenter = Segmenter(self.service.vad, min(0.45, self.settings.silence_seconds))
+            self.segmenter = Segmenter(
+                self.service.vad,
+                self.settings.silence_seconds,
+                onset_frames=4,
+                start_threshold=0.68,
+                sustain_threshold=0.52,
+                min_voiced_frames=8,
+                min_rms=140.0,
+                adaptive_snr=2.0,
+            )
+            self.standby_segmenter = Segmenter(
+                self.service.vad,
+                min(0.45, self.settings.silence_seconds),
+                onset_frames=4,
+                start_threshold=0.70,
+                sustain_threshold=0.52,
+                min_voiced_frames=9,
+                min_rms=150.0,
+                adaptive_snr=2.1,
+            )
             if self.settings.noise_suppression:
                 self.microphone_processing = MicrophoneProcessing()
             self.ready.emit({"whisper": f"{self.service.whisper.device} / {self.service.whisper.compute}",
@@ -400,8 +418,13 @@ class Worker(QThread):
             self.input_loss("utterance reached its time limit before speech ended")
             return
         self.state.emit("Processing · microphone buffering" if self.capture else "Processing local audio")
+        extend_listening = True
         try:
             reply, evidence = self.service.route(utterance, source, pre_transcribed=pre_transcribed)
+            if source == "microphone" and not str(evidence.get("text", "")).strip():
+                # Non-speech disturbance produced no valid words: stay quiet and do not extend listening.
+                extend_listening = False
+                return
             self.transcript.emit(evidence)
             self.publish()
             if reply.operation in {"report", "print", "closed"}:
@@ -428,8 +451,10 @@ class Worker(QThread):
             if self.listen and not self.print_in_progress:
                 if self.current and self.current["status"] == "paused":
                     self.standby()
-                else:
+                elif extend_listening:
                     self.arm(reset=False)
+                else:
+                    self.standby()
             elif not self.listen:
                 self.state.emit("Microphone off")
 

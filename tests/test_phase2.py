@@ -306,3 +306,37 @@ def test_segmenter_remembers_tail_of_the_frame_it_finishes():
     result = segmenter.feed(Frame(np.zeros(700, dtype=np.int16), "fixture", received_tick=3.0))
     assert result and result.speech_end_tick == 2.0 and not result.truncated
     assert len(segmenter.remainder) == 188
+
+
+def test_segmenter_ignores_low_energy_noise_and_brief_disturbances():
+    # Simulate background noise that fools Silero probability (0.72) with low RMS or brief spikes
+    detector = SimpleNamespace(frame_size=512, reset=lambda: None, score=lambda samples: 0.72)
+    segmenter = Segmenter(
+        detector,
+        silence_seconds=0.32,
+        onset_frames=4,
+        start_threshold=0.68,
+        sustain_threshold=0.52,
+        min_voiced_frames=8,
+        min_rms=140.0,
+        adaptive_snr=2.0,
+    )
+    rng = np.random.default_rng(7)
+    # 1. Ambient disturbance below energy threshold -> never starts recording
+    low_noise = (rng.normal(0, 50, size=512 * 12)).astype(np.int16)
+    assert segmenter.feed(Frame(low_noise, "fixture", received_tick=1.0)) is None
+    assert not segmenter.started
+
+    # 2. Brief 2-frame pop (too short for onset_frames=4) -> never starts recording
+    brief_pop = np.full(512 * 2, 1200, dtype=np.int16)
+    assert segmenter.feed(Frame(brief_pop, "fixture", received_tick=2.0)) is None
+    assert not segmenter.started
+
+    # 3. Genuine foreground speech above RMS & onset followed by silence -> emits 1 clean utterance
+    foreground = np.full(512 * 10, 1500, dtype=np.int16)
+    silence = np.zeros(512 * 12, dtype=np.int16)
+    assert segmenter.feed(Frame(foreground, "fixture", received_tick=3.0)) is None
+    assert segmenter.started
+    utterance = segmenter.feed(Frame(silence, "fixture", received_tick=4.0))
+    assert utterance is not None and not utterance.truncated
+    assert not segmenter.started

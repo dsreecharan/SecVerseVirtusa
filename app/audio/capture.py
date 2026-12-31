@@ -137,21 +137,49 @@ class Utterance:
 class Segmenter:
     """Assemble a contiguous pre-rolled utterance from Silero's 32 ms windows."""
 
-    def __init__(self, vad: Silero, silence_seconds: float):
+    def __init__(
+        self,
+        vad: Silero,
+        silence_seconds: float,
+        *,
+        onset_frames: int = 1,
+        start_threshold: float = 0.55,
+        sustain_threshold: float = 0.38,
+        min_voiced_frames: int = 3,
+        min_rms: float = 0.0,
+        adaptive_snr: float = 1.0,
+    ):
         self.vad = vad
         self.silence_frames = max(1, round(silence_seconds * RATE / vad.frame_size))
+        self.onset_frames = max(1, onset_frames)
+        self.start_threshold = start_threshold
+        self.sustain_threshold = sustain_threshold
+        self.min_voiced_frames = max(1, min_voiced_frames)
+        self.min_rms = float(min_rms)
+        self.adaptive_snr = float(adaptive_snr)
+        self.noise_rms = max(20.0, self.min_rms * 0.45) if self.min_rms > 0 else 0.0
         self.reset()
 
     def reset(self) -> None:
         self.vad.reset()
-        self.pre_roll = deque(maxlen=10)
+        self.pre_roll = deque(maxlen=max(10, self.onset_frames + 10))
         self.started = False
+        self.onset_count = 0
         self.voiced = 0
         self.silent = 0
         self.parts = []
         self.remainder = np.empty(0, dtype=np.int16)
         self.captured_at = ""
         self.speech_end_tick = None
+
+    def _frame_rms(self, samples: np.ndarray) -> float:
+        return float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+
+    def _update_noise_floor(self, rms: float) -> None:
+        if self.min_rms <= 0:
+            return
+        ceiling = self.noise_rms * 2.5 + 40.0
+        self.noise_rms = 0.95 * self.noise_rms + 0.05 * min(rms, ceiling)
 
     def feed(self, frame: Frame) -> Utterance | None:
         if frame.gap:
@@ -164,25 +192,35 @@ class Segmenter:
         for offset in range(0, complete, size):
             part = samples[offset:offset + size]
             score = self.vad.score(part)
+            rms = self._frame_rms(part) if (self.min_rms > 0 or self.adaptive_snr > 1.0) else 0.0
+            start_floor = max(self.min_rms, self.noise_rms * self.adaptive_snr)
+            sustain_floor = max(self.min_rms * 0.65, self.noise_rms * max(1.0, self.adaptive_snr * 0.7))
             if not self.started:
                 self.pre_roll.append(part)
-                if score >= 0.55:
-                    self.started = True
-                    self.captured_at = frame.received_at
-                    self.parts = list(self.pre_roll)
-                    self.voiced = 1
-                    self.speech_end_tick = frame.received_tick
+                if score >= self.start_threshold and rms >= start_floor:
+                    self.onset_count += 1
+                    if self.onset_count >= self.onset_frames:
+                        self.started = True
+                        self.captured_at = frame.received_at
+                        self.parts = list(self.pre_roll)
+                        self.voiced = self.onset_count
+                        self.speech_end_tick = frame.received_tick
+                else:
+                    self.onset_count = 0
+                    self._update_noise_floor(rms)
             else:
                 self.parts.append(part)
-                if score >= 0.38:
+                if score >= self.sustain_threshold and rms >= sustain_floor:
                     self.voiced += 1
                     self.silent = 0
                     self.speech_end_tick = frame.received_tick
                 else:
                     self.silent += 1
+                    if score < self.sustain_threshold:
+                        self._update_noise_floor(rms)
                 limit = len(self.parts) >= RATE * 20 // size
                 if self.silent >= self.silence_frames or limit:
-                    if self.voiced >= 3:
+                    if self.voiced >= self.min_voiced_frames:
                         result = Utterance(np.concatenate(self.parts), self.captured_at, self.speech_end_tick,
                                            truncated=limit and self.silent < self.silence_frames)
                     self.reset()
