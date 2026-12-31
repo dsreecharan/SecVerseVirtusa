@@ -184,24 +184,37 @@ def test_hospital_exchange_ui_workflow(tmp_path, monkeypatch):
 
 
 def test_dispatch_linked_auto_handover_for_fhir_and_pdf(tmp_path, monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+    import requests as http_requests
+    from app.dispatch import DispatchCenter
     from app.encounters import Encounters
-    from app.handover_transfer import LOCAL_RELAY_CREDENTIALS, Outbox, RelayClient, auto_deliver_handover
+    from app.handover_transfer import Outbox, RelayClient, auto_deliver_handover
     from app.transfer_relay import RelayServer, RelayStore
-    from app.ui import DISPATCH_PAGE, Window
-    from scripts.handover_demo import CREDENTIALS_FILE, credentials, seed_encounter
+    from scripts.handover_demo import credentials, seed_encounter
 
     auth = credentials(tmp_path)
+    desktop_data = tmp_path / "desktop_dispatch"
+    desktop_data.mkdir(parents=True)
+    desktop_store = Store(desktop_data)
+    wf = Encounters(desktop_store, lambda _: [])
+    for phrase in (
+        "Start a new encounter",
+        "At 14:15 aspirin 300 mg was given orally.",
+        "Confirm",
+        "Close encounter",
+        "Confirm close",
+    ):
+        wf.handle(phrase)
+    closed_id = wf.last_id
+
     relay_store = RelayStore(tmp_path / "relay.sqlite3", bytes.fromhex(auth["key"]))
-    server = RelayServer(0, relay_store, auth["sender"], auth["hospitals"])
+    server = RelayServer(
+        0, relay_store, auth["sender"], auth["hospitals"],
+        desktop_data=desktop_data, live_network=False,
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_port}"
-        monkeypatch.setenv("SECVERSE_RELAY_URL", url)
-        monkeypatch.setenv("SECVERSE_RELAY_TOKEN", auth["sender"])
-        monkeypatch.setenv(LOCAL_RELAY_CREDENTIALS, str(tmp_path / CREDENTIALS_FILE))
 
         # 1. Verify direct automated helper works for PDF hospital (e.g. KIMS -> demo-pdf)
         pdf_data = tmp_path / "pdf_work"
@@ -216,45 +229,34 @@ def test_dispatch_linked_auto_handover_for_fhir_and_pdf(tmp_path, monkeypatch):
         assert row["facility"] == "demo-pdf"
         assert row["message"].startswith("Receipt HMIS-PDF-")
 
-        # 2. Verify Dispatch auto-targets FHIR/PDF hospitals & sends closed encounter in 1 click
-        app = QApplication.instance() or QApplication([])
-        desktop_data = tmp_path / "desktop_dispatch"
-        desktop_store = Store(desktop_data)
-        wf = Encounters(desktop_store, lambda _: [])
-        for phrase in (
-            "Start a new encounter",
-            "At 14:15 aspirin 300 mg was given orally.",
-            "Confirm",
-            "Close encounter",
-            "Confirm close",
-        ):
-            wf.handle(phrase)
-        closed_record = desktop_store.get(wf.last_id)
+        # 2. Verify DispatchCenter hospital targets map cleanly & web operator dispatches/transfers
+        center = DispatchCenter.demo()
+        hosp_assigned, fac_assigned = center.handover_target("CALL-409")
+        hosp_fhir, fac_fhir = center.handover_target("CALL-410", "HOSP-01")
+        hosp_pdf, fac_pdf = center.handover_target("CALL-410", "HOSP-03")
+        assert hosp_assigned.name.startswith("CARE") and fac_assigned == "demo-fhir"
+        assert hosp_fhir.name.startswith("Medicover") and fac_fhir == "demo-fhir"
+        assert hosp_pdf.name.startswith("KIMS") and fac_pdf == "demo-pdf"
 
-        window = Window(replace(Settings.local(), data=desktop_data), listen=False, start_worker=False)
-        try:
-            window.navigate(DISPATCH_PAGE)
-            # Route call to HOSP-01 (Medicover -> demo-fhir)
-            window.selected_hospital_id = "HOSP-01"
-            window.route_to_selected_hospital()
-            assert window.transfer_panel.facility.currentData() == "demo-fhir"
-            assert "Medicover Hospitals Madhapur" in window.transfer_panel.dispatch_banner.text()
-
-            # Trigger auto-transfer on closed encounter via update_snapshot
-            window.update_snapshot(closed_record)
-            for _ in range(60):
-                app.processEvents()
-                if (window.transfer_panel.rows.get(closed_record["id"], {}).get("state") == "accepted"
-                        and window.transfer_panel.future is None):
-                    break
-                threading.Event().wait(0.05)
-            delivered = window.transfer_panel.rows.get(closed_record["id"])
-            assert delivered is not None
+        op_headers = {"Authorization": f"Bearer {auth['sender']}"}
+        hosp_headers = {"Authorization": f"Bearer {auth['hospitals']['demo-fhir']}"}
+        with http_requests.Session() as s:
+            s.trust_env = False
+            resp = s.post(
+                f"{url}/api/operator/dispatch",
+                json={"action": "auto_deliver", "encounter_id": closed_id, "facility": fac_fhir},
+                headers=op_headers,
+                timeout=5,
+            )
+            assert resp.status_code == 200
+            transfers = resp.json()["transfers"]
+            delivered = next(t for t in transfers if t["encounter"] == closed_id)
             assert delivered["state"] == "accepted"
-            assert f"SIM-CHART-{closed_record['id']}" in delivered["message"]
-            assert "SIM-CHART-" in window.dispatch_handover_status.text()
-        finally:
-            window.close()
+            assert delivered["receipt"] == f"SIM-CHART-{closed_id}"
+
+            detail = s.get(f"{url}/api/charts/{closed_id}/detail", headers=hosp_headers, timeout=5)
+            assert detail.status_code == 200
+            assert any(m["name"].lower() == "aspirin" for m in detail.json()["medications"])
     finally:
         server.shutdown()
         thread.join()

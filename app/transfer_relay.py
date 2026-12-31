@@ -10,14 +10,24 @@ import sqlite3
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlsplit
 from uuid import UUID, uuid5
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from app.handover_protocol import FACILITIES, IDENTIFIER_SYSTEM, MAX_PACKET_BYTES
-from app.storage import json_bytes, utc_now
+from app.dispatch import DispatchCenter
+from app.handover_protocol import DOCUMENT_STATES, FACILITIES, IDENTIFIER_SYSTEM, MAX_PACKET_BYTES
+from app.map_services import (
+    TILE_STYLES,
+    TileCache,
+    nominatim_search,
+    osrm_driving_route,
+    overpass_nearby_hospitals,
+)
+from app.storage import Store, json_bytes, utc_now
 
 
 class RelayError(Exception):
@@ -152,6 +162,21 @@ class RelayStore:
             row = self.row(db, encounter)
             return {**self.metadata(row), "clinical_revision": row["revision"]}
 
+    def list_transfers(self, limit: int = 100) -> list[dict]:
+        with self.transaction(write=False) as db:
+            rows = db.execute("SELECT * FROM transfers ORDER BY updated DESC LIMIT ?", (limit,)).fetchall()
+            return [{**self.metadata(row), "clinical_revision": row["revision"],
+                     "facility_name": FACILITIES[row["facility"]][0],
+                     "facility_mode": FACILITIES[row["facility"]][1]} for row in rows]
+
+    def recent_audit(self, limit: int = 40) -> list[dict]:
+        with self.transaction(write=False) as db:
+            rows = db.execute(
+                "SELECT id, encounter, version, facility, actor, action, at FROM relay_audit ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def inbox(self, hospital: str) -> dict:
         with self.transaction(write=False) as db:
             rows = db.execute("SELECT * FROM transfers WHERE facility=? ORDER BY updated DESC LIMIT 100", (hospital,)).fetchall()
@@ -159,6 +184,40 @@ class RelayStore:
                                   WHERE facility=? ORDER BY imported DESC LIMIT 100""", (hospital,))
             return {"hospital": FACILITIES[hospital][0], "mode": FACILITIES[hospital][1],
                     "transfers": [self.metadata(row) for row in rows], "charts": [dict(chart) for chart in charts]}
+
+    def chart_detail(self, facility: str, encounter: str) -> dict:
+        bundle = json.loads(self.chart(facility, encounter))
+        entries = bundle.get("entry") or []
+        composition = entries[0]["resource"] if entries else {}
+        meds, procs, obs = [], [], []
+        patient_id = encounter[:8].upper()
+        for item in entries:
+            res = item.get("resource", {})
+            rtype = res.get("resourceType")
+            if rtype == "Patient" and res.get("identifier"):
+                patient_id = res["identifier"][0].get("value", patient_id)
+            elif rtype == "MedicationAdministration":
+                dosage = res.get("dosage", {})
+                dose_obj = dosage.get("dose")
+                dose_txt = f"{dose_obj['value']} {dose_obj['unit']}" if dose_obj else dosage.get("text", "")
+                route_txt = dosage.get("route", {}).get("text", "")
+                meds.append({"name": res.get("medicationCodeableConcept", {}).get("text", ""),
+                             "dose": dose_txt, "route": route_txt})
+            elif rtype == "Procedure":
+                procs.append({"name": res.get("code", {}).get("text", "")})
+            elif rtype == "Observation":
+                obs.append({"name": res.get("code", {}).get("text", ""),
+                            "value": res.get("valueString", "")})
+        return {
+            "encounter": encounter,
+            "document_id": bundle.get("id"),
+            "timestamp": bundle.get("timestamp"),
+            "title": composition.get("title", "Prehospital handover"),
+            "patient_id": patient_id,
+            "medications": meds,
+            "procedures": procs,
+            "observations": obs,
+        }
 
     def import_chart(self, db, row) -> str:
         encounter, facility, version = row["encounter"], row["facility"], row["version"]
@@ -239,17 +298,223 @@ class RelayStore:
 
 class RelayServer(ThreadingHTTPServer):
     def __init__(self, port: int, store: RelayStore, sender_token: str, hospital_tokens: dict[str, str],
-                 allowed_host: str | None = None):
+                 allowed_host: str | None = None, *, desktop_data: Path | None = None,
+                 live_network: bool = False):
         tokens = [sender_token, *hospital_tokens.values()]
         if hospital_tokens.keys() != FACILITIES.keys() or len(set(tokens)) != len(tokens) or any(
                 not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token) for token in tokens):
             raise ValueError("Configure one distinct demo access token for each role.")
         self.store = store
         self.tokens = {"sender": sender_token, **hospital_tokens}
+        self.desktop_data = desktop_data
+        self.live_network = live_network
+        self.dispatch_lock = Lock()
+        self.dispatch = DispatchCenter.demo()
+        self._last_step = monotonic()
+        tile_dir = (desktop_data / "map_tiles") if desktop_data else (store.path.parent / "map_tiles")
+        self.tile_cache = TileCache(tile_dir)
         super().__init__(("127.0.0.1", port), RelayHandler)
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
         if allowed_host:
             self.hosts.add(allowed_host.lower())
+
+    def _serialize_dispatch(self) -> dict:
+        return {
+            "running": self.dispatch.running,
+            "center": [self.dispatch.center_lat, self.dispatch.center_lon],
+            "tile_styles": {k: v[0] for k, v in TILE_STYLES.items()},
+            "calls": [
+                {
+                    "call_id": c.call_id, "priority": c.priority, "complaint": c.complaint,
+                    "location": c.location, "lat": c.lat, "lon": c.lon,
+                    "received_at": c.received_at, "status": c.status,
+                    "assigned_unit_id": c.assigned_unit_id, "hospital_id": c.hospital_id,
+                }
+                for c in self.dispatch.calls
+            ],
+            "ambulances": [
+                {
+                    "unit_id": u.unit_id, "tier": u.tier, "crew": u.crew,
+                    "lat": u.lat, "lon": u.lon, "status": u.status,
+                    "speed_kmh": round(u.speed_kmh), "heading_deg": round(u.heading_deg, 1),
+                    "assigned_call_id": u.assigned_call_id, "target_hospital_id": u.target_hospital_id,
+                    "eta_min": self.dispatch.unit_eta_minutes(u),
+                    "route_points": u.route_points, "hospital_route_points": u.hospital_route_points,
+                }
+                for u in self.dispatch.ambulances
+            ],
+            "hospitals": [
+                {
+                    "hospital_id": h.hospital_id, "name": h.name, "capability": h.capability,
+                    "lat": h.lat, "lon": h.lon, "ed_beds_free": h.ed_beds_free,
+                    "icu_beds_free": h.icu_beds_free, "status": h.status, "source": h.source,
+                    "exchange_facility": h.exchange_facility,
+                    "exchange_label": FACILITIES[h.exchange_facility][0],
+                    "exchange_mode": FACILITIES[h.exchange_facility][1],
+                }
+                for h in self.dispatch.hospitals
+            ],
+        }
+
+    def _desktop_encounters(self) -> list[dict]:
+        if not self.desktop_data or not (self.desktop_data / "secverse.sqlite3").exists():
+            return []
+        from app.handover_transfer import Outbox
+        from app.reporting import report_status
+
+        work_store = Store(self.desktop_data)
+        outbox_rows = {row["encounter"]: row for row in Outbox(self.desktop_data).rows()}
+        result = []
+        for summary in work_store.records():
+            if summary.get("status") != "closed" or not summary.get("patient", {}).get("synthetic"):
+                continue
+            try:
+                full = work_store.get(summary["id"])
+                reviewed = report_status(full) == "REVIEWED"
+            except (KeyError, ValueError, sqlite3.Error):
+                reviewed = False
+            row = outbox_rows.get(summary["id"])
+            result.append({
+                "id": summary["id"],
+                "patient_id": summary["patient"]["id"],
+                "started_at": summary["started_at"],
+                "closed_at": summary["closed_at"],
+                "reviewed": reviewed,
+                "outbox_state": row["state"] if row else None,
+                "outbox_facility": row["facility"] if row else None,
+                "receipt": row["message"] if row else "",
+            })
+        return result
+
+    def operator_state(self) -> dict:
+        with self.dispatch_lock:
+            now = monotonic()
+            elapsed = now - self._last_step
+            if self.dispatch.running and elapsed >= 1.0:
+                self.dispatch.step(min(3.0, elapsed))
+                self._last_step = now
+            dispatch_data = self._serialize_dispatch()
+        return {
+            "dispatch": dispatch_data,
+            "facilities": {k: {"name": v[0], "mode": v[1]} for k, v in FACILITIES.items()},
+            "transfers": self.store.list_transfers(),
+            "encounters": self._desktop_encounters(),
+            "audit": self.store.recent_audit(),
+            "desktop_linked": bool(self.desktop_data),
+        }
+
+    def _populate_routes_locked(self) -> None:
+        if not self.live_network:
+            return
+        for unit in self.dispatch.ambulances:
+            call = self.dispatch.find_call(unit.assigned_call_id)
+            hospital = self.dispatch.find_hospital(unit.target_hospital_id)
+            if call and unit.status == "En Route" and not unit.route_points:
+                if route := osrm_driving_route(unit.lat, unit.lon, call.lat, call.lon):
+                    self.dispatch.set_unit_route(unit.unit_id, "to_call", *route)
+            if call and hospital and not unit.hospital_route_points:
+                if route := osrm_driving_route(call.lat, call.lon, hospital.lat, hospital.lon):
+                    self.dispatch.set_unit_route(unit.unit_id, "to_hospital", *route)
+
+    def handle_operator_action(self, data: dict) -> dict:
+        action = data.get("action")
+        if action in {"toggle_cad", "new_call", "dispatch_nearest", "assign_hospital",
+                      "clear_call", "search", "refresh_hospitals"}:
+            with self.dispatch_lock:
+                if action == "toggle_cad":
+                    self.dispatch.running = not self.dispatch.running
+                elif action == "new_call":
+                    self.dispatch.add_incoming_call()
+                elif action == "dispatch_nearest":
+                    call_id = str(data.get("call_id") or "")
+                    if not self.dispatch.dispatch_nearest(call_id):
+                        raise RelayError(409, "No available unit or open call to dispatch.")
+                    self._populate_routes_locked()
+                elif action == "assign_hospital":
+                    call_id = str(data.get("call_id") or "")
+                    hospital_id = str(data.get("hospital_id") or "")
+                    if not self.dispatch.assign_hospital(call_id, hospital_id):
+                        raise RelayError(409, "Hospital is on divert or call was cleared.")
+                    self._populate_routes_locked()
+                elif action == "clear_call":
+                    call_id = str(data.get("call_id") or "")
+                    if not self.dispatch.clear_call(call_id):
+                        raise RelayError(404, "Call not found.")
+                elif action == "search":
+                    query = str(data.get("query") or "").strip()
+                    if not query:
+                        raise RelayError(400, "Enter a city, area, or hospital name.")
+                    found = nominatim_search(query) if self.live_network else None
+                    if not found:
+                        raise RelayError(404, "Location lookup unavailable or not found.")
+                    lat, lon, _ = found
+                    self.dispatch.recenter_sector(lat, lon)
+                    if hospitals := overpass_nearby_hospitals(lat, lon):
+                        self.dispatch.set_hospitals_from_osm(hospitals)
+                    self._populate_routes_locked()
+                elif action == "refresh_hospitals":
+                    if not self.live_network:
+                        raise RelayError(503, "Live hospital lookup disabled in offline mode.")
+                    if hospitals := overpass_nearby_hospitals(self.dispatch.center_lat, self.dispatch.center_lon):
+                        self.dispatch.set_hospitals_from_osm(hospitals)
+                        self._populate_routes_locked()
+            return self.operator_state()
+
+        if action == "seed_encounter":
+            if not self.desktop_data:
+                raise RelayError(400, "Desktop encounter store is not linked to this relay.")
+            from app.encounters import Encounters
+
+            work_store = Store(self.desktop_data)
+            workflow = Encounters(work_store, lambda _: [])
+            for phrase in (
+                "Start a new encounter",
+                "At 14:15 aspirin 300 mg was given orally.",
+                "Confirm",
+                "Oxygen was administered.",
+                "Confirm",
+                "Finish the encounter",
+                "Confirm close",
+            ):
+                reply = workflow.handle(phrase)
+                if reply.text == "An encounter is already open.":
+                    raise RelayError(409, "Finish the active desktop encounter before seeding a demo record.")
+            return self.operator_state()
+
+        if action in {"queue_transfer", "auto_deliver"}:
+            if not self.desktop_data:
+                raise RelayError(400, "Desktop encounter store is not linked to this relay.")
+            encounter = str(UUID(str(data.get("encounter_id") or "")))
+            facility = str(data.get("facility") or "")
+            if facility not in FACILITIES:
+                raise RelayError(400, "Choose a valid receiving hospital profile.")
+            from app.handover_transfer import Outbox, RelayClient, auto_deliver_handover
+
+            sender_client = RelayClient(f"http://127.0.0.1:{self.server_port}", self.tokens["sender"])
+            outbox = Outbox(self.desktop_data)
+            try:
+                if action == "auto_deliver":
+                    hospital_tokens = {k: v for k, v in self.tokens.items() if k in FACILITIES}
+                    auto_deliver_handover(outbox, sender_client, encounter, facility, hospital_tokens)
+                else:
+                    outbox.queue(encounter, facility)
+                    outbox.sync(sender_client)
+            except (KeyError, ValueError) as error:
+                raise RelayError(409, str(error)) from None
+            return self.operator_state()
+
+        if action == "approve_consent":
+            encounter = str(UUID(str(data.get("encounter_id") or "")))
+            version = assignment_version(data.get("version"))
+            self.store.operate(encounter, None, "approve", {"version": version})
+            if self.desktop_data and (self.desktop_data / "handover-outbox.sqlite3").exists():
+                from app.handover_transfer import Outbox, RelayClient
+
+                sender_client = RelayClient(f"http://127.0.0.1:{self.server_port}", self.tokens["sender"])
+                Outbox(self.desktop_data).sync(sender_client)
+            return self.operator_state()
+
+        raise RelayError(400, "Unsupported operator action.")
 
 
 class RelayHandler(BaseHTTPRequestHandler):
@@ -283,7 +548,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
-                         "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+                         "img-src 'self' blob: data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
@@ -309,8 +574,43 @@ class RelayHandler(BaseHTTPRequestHandler):
             raise RelayError(401, "Enter an authorized demo access token.")
         store = self.server.store
         parts = path.strip("/").split("/")
-        if self.command == "GET" and parts == ["api", "inbox"] and role != "sender":
+        if self.command == "GET" and parts == ["api", "session"]:
+            if role == "sender":
+                return "application/json", json_bytes({
+                    "role": "operator", "actor": "operator", "label": "112 Operator & Handover Control",
+                }), None
+            return "application/json", json_bytes({
+                "role": "hospital", "actor": role, "facility": role,
+                "hospital": FACILITIES[role][0], "mode": FACILITIES[role][1],
+                "label": f"{FACILITIES[role][0]} · {FACILITIES[role][1].upper()}",
+            }), None
+
+        if parts[:2] == ["api", "operator"]:
+            if role != "sender":
+                raise RelayError(403, "Forbidden: operator role required.")
+            if self.command == "GET" and parts == ["api", "operator", "state"]:
+                return "application/json", json_bytes(self.server.operator_state()), None
+            if self.command == "POST" and parts == ["api", "operator", "dispatch"]:
+                return "application/json", json_bytes(self.server.handle_operator_action(self.payload())), None
+            if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
+                style = parts[3]
+                try:
+                    z, x, y = int(parts[4]), int(parts[5][:-4].split("_")[0]), int(parts[5][:-4].split("_")[1])
+                    tile_file = self.server.tile_cache.tile_path(style, z, x, y)
+                except (ValueError, IndexError):
+                    raise RelayError(400, "Invalid map tile coordinates.") from None
+                if tile_file.is_file():
+                    return "image/png", tile_file.read_bytes(), None
+                if self.server.live_network and (raw := self.server.tile_cache.fetch_tile(style, z, x, y)):
+                    return "image/png", raw, None
+                raise RelayError(404, "Map tile unavailable.")
+            raise RelayError(404, "Route unavailable.")
+
+        if self.command == "GET" and parts == ["api", "inbox"]:
+            if role == "sender":
+                raise RelayError(403, "Forbidden: hospital staff role required.")
             return "application/json", json_bytes(store.inbox(role)), None
+
         if len(parts) not in {3, 4} or parts[0] != "api" or not re.fullmatch(r"[a-f0-9-]{36}", parts[2]):
             raise RelayError(404, "Route unavailable.")
         try:
@@ -318,16 +618,25 @@ class RelayHandler(BaseHTTPRequestHandler):
         except ValueError:
             raise RelayError(404, "Route unavailable.") from None
         namespace, action = parts[1], parts[3] if len(parts) == 4 else None
-        if namespace == "charts" and role != "sender" and action is None and self.command == "GET":
-            return "application/fhir+json", store.chart(role, encounter), "imported-handover.fhir.json"
-        if namespace == "transfers" and role == "sender":
+        if namespace == "charts":
+            if role == "sender":
+                raise RelayError(403, "Forbidden: hospital staff role required.")
+            if action is None and self.command == "GET":
+                return "application/fhir+json", store.chart(role, encounter), "imported-handover.fhir.json"
+            if action == "detail" and self.command == "GET":
+                return "application/json", json_bytes(store.chart_detail(role, encounter)), None
+        if namespace == "transfers":
+            if role != "sender":
+                raise RelayError(403, "Forbidden: operator role required.")
             if self.command == "PUT" and action is None:
                 return "application/json", json_bytes(store.assign(encounter, self.payload())), None
             if self.command == "GET" and action is None:
                 return "application/json", json_bytes(store.status(encounter)), None
             if self.command == "POST" and action == "approve":
                 return "application/json", json_bytes(store.operate(encounter, None, action, self.payload())), None
-        if namespace == "inbox" and role != "sender" and self.command == "POST":
+        if namespace == "inbox" and self.command == "POST":
+            if role == "sender":
+                raise RelayError(403, "Forbidden: hospital staff role required.")
             if action in {"request", "accept", "import", "pdf", "fhir", "supplement"}:
                 result = store.operate(encounter, role, action, self.payload())
                 return result if isinstance(result, tuple) else ("application/json", json_bytes(result), None)

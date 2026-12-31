@@ -105,7 +105,8 @@ def main() -> int:
             return subprocess.run(command, env=env, check=False).returncode
 
         store = RelayStore(root / "relay.sqlite3", bytes.fromhex(auth["key"]))
-        with RelayServer(port, store, auth["sender"], auth["hospitals"]) as server:
+        with RelayServer(port, store, auth["sender"], auth["hospitals"],
+                         desktop_data=desktop, live_network=True) as server:
             describe_launch(url)
             if args.relay_only:
                 server.serve_forever()

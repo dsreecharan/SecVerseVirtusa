@@ -68,37 +68,77 @@ def test_assign_hospital_and_osm_recenter():
     assert center.hospitals[0].source == "OpenStreetMap"
 
 
-def test_operator_dispatch_ui_page_renders_and_dispatches(tmp_path, monkeypatch):
+def test_web_operator_dashboard_and_strict_rbac(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from threading import Thread
+    import requests
     from PySide6.QtWidgets import QApplication
+    from app.transfer_relay import RelayServer, RelayStore
     from app.ui import PAGES, Window
+    from scripts.handover_demo import credentials, seed_encounter
 
+    # 1. Operator app is removed from the Windows desktop navigation
     application = QApplication.instance() or QApplication([])
     assert application
-    assert "Operator dispatch" in PAGES
-    window = Window(replace(Settings.local(), data=tmp_path), listen=False, start_worker=False)
+    assert "Operator dispatch" not in PAGES
+    window = Window(replace(Settings.local(), data=tmp_path / "qt"), listen=False, start_worker=False)
     try:
-        assert not window.live_map_network
-        window.stack.setCurrentIndex(4)
-        window.show()
-        application.processEvents()
-        assert window.dispatch_map.height() >= 210
-        assert window.dispatch_map.geometry().bottom() <= window.dispatch_tabs.geometry().top()
-        assert window.dispatch_detail.parentWidget().geometry().bottom() <= window.calls_table.geometry().top()
-        assert window.calls_table.rowCount() >= 4
-        assert window.units_table.rowCount() == 5
-        assert window.hospitals_table.rowCount() == 5
-        window.dispatch_map.set_style("satellite")
-        assert window.dispatch_map.style_key == "satellite"
-        window.dispatch_map.step_zoom(1)
-        assert window.dispatch_map.zoom == 14
-        initial_calls = window.calls_table.rowCount()
-        assert "112" in window.cad_new_call.text()
-        window.simulate_112_call()
-        assert window.calls_table.rowCount() == initial_calls + 1
-        window.dispatch_selected_call()
-        assert window.dispatch.find_call(window.selected_call_id).status == "Dispatched"
-        window.clear_selected_call()
-        assert window.calls_table.rowCount() == initial_calls
+        assert not hasattr(window, "dispatch_map")
     finally:
         window.close()
+
+    # 2. Web portal enforces RBAC between operator and hospital staff roles on same server
+    desktop = tmp_path / "desktop"
+    desktop.mkdir(parents=True)
+    seed_encounter(DispatchCenter and __import__("app.storage", fromlist=["Store"]).Store(desktop))
+    auth = credentials(tmp_path)
+    store = RelayStore(tmp_path / "relay.sqlite3", bytes.fromhex(auth["key"]))
+    with RelayServer(0, store, auth["sender"], auth["hospitals"], desktop_data=desktop, live_network=False) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with requests.Session() as s:
+                s.trust_env = False
+                op_h = {"Authorization": f"Bearer {auth['sender']}"}
+                hosp_h = {"Authorization": f"Bearer {auth['hospitals']['demo-fhir']}"}
+
+                assert s.get(f"{url}/api/operator/state", timeout=5).status_code == 401
+                assert s.get(f"{url}/api/session", headers=op_h, timeout=5).json()["role"] == "operator"
+                assert s.get(f"{url}/api/session", headers=hosp_h, timeout=5).json()["role"] == "hospital"
+
+                # Cross-role access strictly forbidden (403)
+                assert s.get(f"{url}/api/operator/state", headers=hosp_h, timeout=5).status_code == 403
+                assert s.post(f"{url}/api/operator/dispatch", json={"action": "new_call"}, headers=hosp_h, timeout=5).status_code == 403
+                assert s.get(f"{url}/api/operator/tile/street/13/5879_3678.png", headers=hosp_h, timeout=5).status_code == 403
+                assert s.get(f"{url}/api/inbox", headers=op_h, timeout=5).status_code == 403
+
+                # Operator can dispatch 112 calls and queue/deliver handover on the web server
+                st = s.get(f"{url}/api/operator/state", headers=op_h, timeout=5)
+                assert st.status_code == 200
+                payload = st.json()
+                assert len(payload["encounters"]) == 1
+                enc_id = payload["encounters"][0]["id"]
+                added = s.post(f"{url}/api/operator/dispatch", json={"action": "new_call"}, headers=op_h, timeout=5).json()
+                new_call_id = added["dispatch"]["calls"][0]["call_id"]
+                dispatched = s.post(
+                    f"{url}/api/operator/dispatch",
+                    json={"action": "dispatch_nearest", "call_id": new_call_id},
+                    headers=op_h, timeout=5,
+                ).json()
+                assert dispatched["dispatch"]["calls"][0]["status"] == "Dispatched"
+
+                delivered = s.post(
+                    f"{url}/api/operator/dispatch",
+                    json={"action": "auto_deliver", "encounter_id": enc_id, "facility": "demo-fhir"},
+                    headers=op_h, timeout=5,
+                ).json()
+                assert delivered["transfers"][0]["state"] == "accepted"
+
+                # Hospital staff dashboard sees imported FHIR chart details
+                detail = s.get(f"{url}/api/charts/{enc_id}/detail", headers=hosp_h, timeout=5)
+                assert detail.status_code == 200
+                assert any(m["name"].lower() == "ondansetron" for m in detail.json()["medications"])
+        finally:
+            server.shutdown()
+            thread.join()

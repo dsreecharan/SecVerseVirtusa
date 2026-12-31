@@ -3,36 +3,183 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hospital inbox · SecVerse Edge</title>
+  <title>Hospital &amp; Operator Dashboard · SecVerse Edge</title>
   <link rel="stylesheet" href="/inbox.css">
   <script src="/inbox.js" defer></script>
 </head>
 <body>
   <main>
-    <header>
-      <p class="brand">SecVerse Edge</p>
-      <h1>Hospital inbox</h1>
-      <p>Synthetic handover exchange</p>
+    <header class="topbar">
+      <div>
+        <p class="brand">SecVerse Edge · Role-Based Portal</p>
+        <h1 id="page-title">Hospital Dashboard</h1>
+        <p id="page-subtitle" class="muted">Synthetic ABDM / FHIR handover exchange &amp; 112 operator control</p>
+      </div>
+      <div id="session-bar" class="controls" hidden>
+        <span id="role-pill" class="pill"></span>
+        <button id="refresh" type="button">Refresh</button>
+        <button id="signout" type="button" class="secondary">Sign out</button>
+      </div>
     </header>
-    <form id="signin">
-      <label for="token">Hospital access token</label>
+
+    <form id="signin" class="card signin-card">
+      <h2>Sign in with role access token</h2>
+      <p class="muted">Access is enforced server-side: hospital tokens open only your hospital dashboard; the operator token opens 112 dispatch and handover controls.</p>
+      <label for="token">Access token (Hospital Staff or 112 Operator)</label>
       <div class="controls">
-        <input id="token" type="password" autocomplete="off" required>
-        <button>Open inbox</button>
+        <input id="token" type="password" autocomplete="off" placeholder="Paste token from SecVerse Desktop → Hospital exchange" required>
+        <button type="submit" class="primary">Open dashboard</button>
       </div>
     </form>
-    <section id="inbox" hidden aria-labelledby="hospital">
-      <div class="controls">
-        <h2 id="hospital"></h2>
-        <button id="refresh" type="button">Refresh</button>
-        <button id="signout" type="button">Sign out</button>
+
+    <!-- HOSPITAL STAFF DASHBOARD (RBAC: role === 'hospital') -->
+    <section id="hospital-dashboard" hidden aria-labelledby="hospital-name">
+      <div class="toolbar">
+        <div>
+          <h2 id="hospital-name">Hospital dashboard</h2>
+          <p id="hospital-mode" class="muted"></p>
+        </div>
+        <div class="controls">
+          <div class="tabs" id="hosp-filters">
+            <button type="button" data-filter="all" class="tab active">All</button>
+            <button type="button" data-filter="pending" class="tab">Action needed</button>
+            <button type="button" data-filter="accepted" class="tab">Completed</button>
+          </div>
+          <input id="hosp-search" type="search" placeholder="Filter encounter or receipt">
+        </div>
       </div>
-      <div id="transfers"></div>
-      <section id="chart-section" hidden aria-labelledby="chart-heading">
-        <h2 id="chart-heading">Imported demo charts</h2>
-        <ul id="charts"></ul>
+
+      <div class="kpis" id="hosp-kpis">
+        <div class="kpi"><span class="muted">Incoming handovers</span><strong id="kpi-hosp-total">0</strong></div>
+        <div class="kpi"><span class="muted">Ready / Retrieve</span><strong id="kpi-hosp-ready">0</strong></div>
+        <div class="kpi"><span class="muted">Consent pending</span><strong id="kpi-hosp-consent">0</strong></div>
+        <div class="kpi"><span class="muted">Imported / Accepted</span><strong id="kpi-hosp-accepted">0</strong></div>
+      </div>
+
+      <div id="transfers" class="grid-cards"></div>
+
+      <section id="chart-section" class="section-block" hidden aria-labelledby="chart-heading">
+        <h2 id="chart-heading">Imported hospital charts</h2>
+        <div id="charts" class="grid-cards"></div>
+        <article id="chart-detail" hidden>
+          <div class="controls">
+            <h3 id="chart-detail-title">Imported FHIR document</h3>
+            <button id="chart-detail-close" type="button" class="secondary">Close preview</button>
+          </div>
+          <p id="chart-detail-meta" class="muted"></p>
+          <div id="chart-detail-body" class="chart-sections"></div>
+        </article>
       </section>
     </section>
+
+    <!-- 112 OPERATOR DASHBOARD (RBAC: role === 'operator') -->
+    <section id="operator-dashboard" hidden aria-labelledby="operator-heading">
+      <div class="kpis">
+        <div class="kpi"><span class="muted">Live 112 calls</span><strong id="kpi-op-calls">0</strong></div>
+        <div class="kpi"><span class="muted">Units available</span><strong id="kpi-op-avail">0</strong></div>
+        <div class="kpi"><span class="muted">Units active</span><strong id="kpi-op-active">0</strong></div>
+        <div class="kpi"><span class="muted">Open hospitals</span><strong id="kpi-op-hospitals">0</strong></div>
+      </div>
+
+      <div class="card dispatch-bar">
+        <input id="op-search" type="search" placeholder="Search city, area, or hospital (e.g., Madhapur, Bengaluru)">
+        <button id="op-search-btn" type="button">Search</button>
+        <select id="op-map-style" aria-label="Map layer"></select>
+        <button id="op-refresh-hosp" type="button">Refresh hospitals</button>
+        <button id="op-toggle-cad" type="button">Pause CAD</button>
+        <button id="op-new-call" type="button" class="primary">+ 112 Call</button>
+      </div>
+
+      <div class="operator-grid">
+        <div class="op-left">
+          <div class="card map-card">
+            <div class="map-wrap">
+              <canvas id="cad-map" width="760" height="400"></canvas>
+              <div class="map-zoom">
+                <button id="map-zoom-in" type="button" title="Zoom in">+</button>
+                <button id="map-zoom-out" type="button" title="Zoom out">−</button>
+                <button id="map-recenter" type="button" title="Recenter">⌖</button>
+              </div>
+              <div id="map-hud" class="map-hud"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="controls tab-row">
+              <div class="tabs">
+                <button type="button" id="tab-units" class="tab active">Live ambulances</button>
+                <button type="button" id="tab-hospitals" class="tab">Nearby hospitals</button>
+                <button type="button" id="tab-audit" class="tab">Relay audit</button>
+              </div>
+            </div>
+            <div id="op-units-wrap" class="table-wrap">
+              <table>
+                <thead><tr><th>Unit</th><th>Tier</th><th>Status</th><th>Speed</th><th>Assigned</th><th>ETA</th></tr></thead>
+                <tbody id="op-units-body"></tbody>
+              </table>
+            </div>
+            <div id="op-hospitals-wrap" class="table-wrap" hidden>
+              <table>
+                <thead><tr><th>Hospital</th><th>Capability</th><th>Exchange</th><th>Status</th><th>ED / ICU</th><th>Action</th></tr></thead>
+                <tbody id="op-hospitals-body"></tbody>
+              </table>
+            </div>
+            <div id="op-audit-wrap" class="table-wrap" hidden>
+              <table>
+                <thead><tr><th>Timestamp</th><th>Encounter</th><th>Hospital</th><th>Actor</th><th>Action</th></tr></thead>
+                <tbody id="op-audit-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="op-right">
+          <article class="card">
+            <h3>Selected 112 incident &amp; routing</h3>
+            <p id="op-call-detail" class="accent-text">Select a 112 call or hospital.</p>
+            <div class="controls">
+              <button id="op-dispatch-btn" type="button" class="primary">Dispatch nearest</button>
+              <button id="op-route-btn" type="button">Route hospital</button>
+              <button id="op-clear-btn" type="button" class="danger">Clear call</button>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3>Live 112 calls</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Call</th><th>Priority</th><th>Incident &amp; location</th><th>Status</th><th>Unit</th></tr></thead>
+                <tbody id="op-calls-body"></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="controls">
+              <h3>Transfer clinical handover to hospital</h3>
+              <button id="op-seed-btn" type="button" class="secondary">Seed demo closed encounter</button>
+            </div>
+            <div class="form-grid">
+              <label for="op-encounter">Reviewed encounter</label>
+              <select id="op-encounter"></select>
+              <label for="op-facility">Receiving hospital</label>
+              <select id="op-facility"></select>
+            </div>
+            <div class="controls">
+              <button id="op-auto-deliver" type="button" class="primary">1-click send &amp; deliver</button>
+              <button id="op-queue-transfer" type="button">Queue transfer</button>
+            </div>
+            <div class="table-wrap" id="op-transfers-wrap">
+              <table>
+                <thead><tr><th>Encounter</th><th>Hospital</th><th>State</th><th>Receipt / Action</th></tr></thead>
+                <tbody id="op-transfers-body"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
     <p id="status" role="status" aria-live="polite"></p>
   </main>
 </body>
