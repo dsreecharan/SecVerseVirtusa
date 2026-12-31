@@ -93,13 +93,14 @@ class Worker(QThread):
                 self.settings.silence_seconds,
                 onset_frames=3,
                 start_threshold=0.58,
-                sustain_threshold=0.42,
+                sustain_threshold=0.45,
                 min_voiced_frames=5,
-                min_rms=55.0,
-                adaptive_snr=1.30,
-                max_seconds=45.0,
+                min_rms=60.0,
+                adaptive_snr=1.35,
+                max_seconds=30.0,
                 long_silence_seconds=self.settings.long_silence_seconds,
                 long_utterance_seconds=1.8,
+                spectral_guard=True,
             )
             self._fast_partial_enabled = (self.service.whisper.device == "cuda")
             self.standby_segmenter = Segmenter(
@@ -107,12 +108,13 @@ class Worker(QThread):
                 min(0.40, self.settings.silence_seconds),
                 onset_frames=2,
                 start_threshold=0.58,
-                sustain_threshold=0.42,
+                sustain_threshold=0.45,
                 min_voiced_frames=5,
-                min_rms=55.0,
-                adaptive_snr=1.18,
+                min_rms=60.0,
+                adaptive_snr=1.25,
                 max_seconds=3.5,
                 emit_on_limit=True,
+                spectral_guard=True,
             )
             if self.settings.noise_suppression:
                 self.microphone_processing = MicrophoneProcessing()

@@ -181,8 +181,15 @@ class VoiceService:
 
     def close(self) -> None:
         self._closing.set()
+        thread = getattr(self, "_clinical_thread", None)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
         if self.models is not None:
             self.models.clear_cached_transcript()
+        for attr in ("whisper", "models", "vad", "wake", "piper"):
+            if hasattr(self, attr):
+                setattr(self, attr, None)
+        gc.collect()
 
     def export(self, encounter_id: str | None = None) -> Export:
         target = encounter_id or self.encounters.last_id

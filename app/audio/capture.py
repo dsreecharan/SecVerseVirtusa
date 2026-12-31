@@ -169,6 +169,7 @@ class Segmenter:
         emit_on_limit: bool = False,
         long_silence_seconds: float | None = None,
         long_utterance_seconds: float = 1.8,
+        spectral_guard: bool = False,
     ):
         self.vad = vad
         self.silence_frames = max(1, round(silence_seconds * RATE / vad.frame_size))
@@ -186,6 +187,7 @@ class Segmenter:
         self.adaptive_snr = float(adaptive_snr)
         self.max_frames = max(1, round(max_seconds * RATE / vad.frame_size))
         self.emit_on_limit = emit_on_limit
+        self.spectral_guard = spectral_guard
         self.noise_rms = max(20.0, self.min_rms * 0.45) if self.min_rms > 0 else 0.0
         self.reset()
 
@@ -207,8 +209,26 @@ class Segmenter:
     def _update_noise_floor(self, rms: float) -> None:
         if self.min_rms <= 0:
             return
-        ceiling = self.noise_rms * 2.5 + 40.0
-        self.noise_rms = 0.95 * self.noise_rms + 0.05 * min(rms, ceiling)
+        if rms > self.noise_rms:
+            ceiling = self.noise_rms * 3.0 + 80.0
+            self.noise_rms = 0.90 * self.noise_rms + 0.10 * min(rms, ceiling)
+        else:
+            self.noise_rms = 0.94 * self.noise_rms + 0.06 * rms
+
+    @staticmethod
+    def _is_speech_spectrum(samples: np.ndarray) -> bool:
+        """Reject pure sub-bass wind blasts and razor-thin tonal sirens without human formants."""
+        power = np.abs(np.fft.rfft(samples.astype(np.float32))) ** 2
+        total = float(power.sum())
+        if total <= 1e-6:
+            return False
+        # At 16 kHz / 512 samples (31.25 Hz/bin), bins 6..135 span ~188 Hz to 4.2 kHz vocal energy.
+        vocal = power[6:136]
+        vocal_sum = float(vocal.sum())
+        if vocal_sum / total < 0.30:
+            return False
+        # Pure tonal sirens put nearly all vocal-band energy in 1-2 FFT bins.
+        return float(vocal.max()) / max(vocal_sum, 1e-6) <= 0.65
 
     def current_audio(self) -> np.ndarray | None:
         """Return contiguous captured audio for in-progress streaming transcription."""
@@ -228,11 +248,12 @@ class Segmenter:
             part = samples[offset:offset + size]
             score = self.vad.score(part)
             rms = self._frame_rms(part) if (self.min_rms > 0 or self.adaptive_snr > 1.0) else 0.0
+            speech_spectrum = self._is_speech_spectrum(part) if self.spectral_guard else True
             start_floor = max(self.min_rms, self.noise_rms * self.adaptive_snr)
-            sustain_floor = max(self.min_rms * 0.65, self.noise_rms * max(1.0, self.adaptive_snr * 0.7))
+            sustain_floor = max(self.min_rms * 0.70, self.noise_rms * max(1.0, self.adaptive_snr * 0.75))
             if not self.started:
                 self.pre_roll.append(part)
-                if score >= self.start_threshold and rms >= start_floor:
+                if speech_spectrum and score >= self.start_threshold and rms >= start_floor:
                     self.onset_count += 1
                     if self.onset_count >= self.onset_frames:
                         self.started = True
@@ -245,13 +266,13 @@ class Segmenter:
                     self._update_noise_floor(rms)
             else:
                 self.parts.append(part)
-                if score >= self.sustain_threshold and rms >= sustain_floor:
+                if speech_spectrum and score >= self.sustain_threshold and rms >= sustain_floor:
                     self.voiced += 1
                     self.silent = 0
                     self.speech_end_tick = frame.received_tick
                 else:
                     self.silent += 1
-                    if score < self.sustain_threshold:
+                    if not speech_spectrum or score < self.sustain_threshold:
                         self._update_noise_floor(rms)
                 limit = len(self.parts) >= self.max_frames
                 required_silence = (

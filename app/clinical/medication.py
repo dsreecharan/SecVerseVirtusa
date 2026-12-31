@@ -19,7 +19,8 @@ CONTEXTUAL_TERMS = {"water", "air", "oxygen", "glucose", "sodium", "potassium", 
 TOKEN = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
 ROUTES = {
     "oral": r"orally|by (?:the )?mouth|oral|p\.?o\.?",
-    "intravenous": r"intravenous(?:ly)?|(?:via|through) (?:the )?iv(?: line)?|i\.?v\.?",
+    "intravenous": r"intravenous(?:ly)?|i\.?v\.?\s+push(?:ed)?|iv\s+bolus|pushed\s+i\.?v\.?|(?:via|through) (?:the )?iv(?: line)?|i\.?v\.?",
+    "intraosseous": r"intraosseous(?:ly)?|i\.?o\.?\s+push(?:ed)?|pushed\s+i\.?o\.?|(?:via|through) (?:the )?i\.?o\.?(?: line)?|i\.?o\.?",
     "intramuscular": r"intramuscular(?:ly)?|i\.?m\.?",
     "subcutaneous": r"subcutaneous(?:ly)?|subcut|s\.?c\.?|sub[ -]?q",
     "intranasal": r"intranasal(?:ly)?|via (?:the )?nose|nasally",

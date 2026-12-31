@@ -152,6 +152,10 @@ class Whisper:
         self.model = WhisperModel(str(self.path), device=device, compute_type=compute,
                                   cpu_threads=4, num_workers=1, local_files_only=True)
         self.device, self.compute = device, compute
+        if device == "cuda":
+            # Pre-warm CUDA cuBLAS/cuDNN kernels so the very first spoken turn has no 2s cold stall.
+            list(self.model.transcribe(np.zeros(RATE // 4, dtype=np.float32), language="en",
+                                       beam_size=1, best_of=1, temperature=0.0, without_timestamps=True)[0])
 
     def transcribe(self, pcm: np.ndarray) -> Transcript:
         started = time.perf_counter()
@@ -192,13 +196,22 @@ class Whisper:
         }
         if fast:
             kwargs.update({"beam_size": 1, "best_of": 1, "temperature": 0.0, "without_timestamps": True})
+        elif self.device == "cpu":
+            kwargs.update({
+                "beam_size": 1,
+                "best_of": 1,
+                "temperature": 0.0,
+                "repetition_penalty": 1.04,
+                "no_repeat_ngram_size": 4,
+                "without_timestamps": True,
+            })
         else:
             kwargs.update({
-                "beam_size": 3,
-                "best_of": 3,
-                "repetition_penalty": 1.06,
+                "beam_size": 2,
+                "best_of": 1,
+                "repetition_penalty": 1.05,
                 "no_repeat_ngram_size": 4,
-                "hallucination_silence_threshold": 0.6,
+                "without_timestamps": True,
             })
         segments, _ = self.model.transcribe(samples, **kwargs)
         kept = []

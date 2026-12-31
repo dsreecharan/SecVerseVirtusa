@@ -71,7 +71,7 @@
     "revision": "v0.1",
     "license": "Project local model",
     "files": {
-      "wakeword/hey_secverse_v0.1.onnx": "3b13102273349b535587a4f01d6e40148dadd76e9be2bac21f7c5f85473326a0"
+      "wakeword/hey_secverse_v0.1.onnx": "7e845955206eca63646585df018272ff72dbc8812eaf9a0b76799a145d72d3dd"
     }
   }
 ]

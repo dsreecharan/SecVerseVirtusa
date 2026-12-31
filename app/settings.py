@@ -52,8 +52,8 @@ class Settings:
     noise_suppression: bool = True
     continuous_conversation: bool = True
     barge_in: bool = True
-    silence_seconds: float = 0.7
-    long_silence_seconds: float = 1.15
+    silence_seconds: float = 0.55
+    long_silence_seconds: float = 0.90
     follow_up_seconds: float = 12
     encounter_listen_seconds: float = 45
     simulator_scenario: str = "transport-demo"

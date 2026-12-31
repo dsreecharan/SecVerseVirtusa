@@ -14,8 +14,9 @@ SIDE = r"left|right|bilateral"
 SITE = (r"shoulder|wrist|forearm|upper arm|elbow|hand|ankle|foot|toe|knee|thigh|leg|hip|"
         r"neck|back|chest|abdomen|head|face|scalp|finger")
 SEVERITY = r"mild|moderate|severe"
-ACTION = re.compile(r"\b(?:gave|give|given|administer\w*|receiv\w+|performed|placed|applied|"
-                    r"inserted|started|completed|delivered|withheld|consider\w*|attempt\w*|plan\w*)\b", re.I)
+ACTION = re.compile(r"\b(?:gave|give|given|administer\w*|receiv\w+|pushed|bolused|infused|hung|"
+                    r"performed|placed|applied|inserted|started|completed|delivered|established|withheld|"
+                    r"consider\w*|attempt\w*|plan\w*|decompressed|packed|ventilated|shocked|paced|immobilized|extricated|secured)\b", re.I)
 REPORT = re.compile(r"\b(?:denies|reports|states|notes|complains|reported|shows|observed)\b", re.I)
 FINDING_MODIFIERS = {"worse", "worsened", "better", "easier", "improved", "mild", "moderate", "severe"}
 CONTRACTED_NOT = r"(?:is|are|was|were|do|does|did|has|have|had|could|should|would|ca)n['’]t"
@@ -31,29 +32,38 @@ ATTEMPTED = re.compile(r"\battempt(?:ed|ing)\b", re.I)
 UNKNOWN_VITAL = re.compile(r"\b(?:unavailable|unknown|unable to (?:get|measure|obtain)|not (?:available|recorded|measured))\b",
                            re.I)
 COMPLETED = {
-    "medication": re.compile(r"\b(?:given|gave|administered|received|took|taken|injected|delivered)\b", re.I),
-    "procedure": re.compile(r"\b(?:applied|started|performed|placed|completed|inserted|intubated|"
-                             r"splinted|suctioned|defibrillated|positioned|given|administered)\b", re.I),
+    "medication": re.compile(r"\b(?:given|gave|administered|received|took|taken|injected|delivered|"
+                             r"pushed|bolused|infused|hung|nebuli[sz]ed|flushed)\b", re.I),
+    "procedure": re.compile(r"\b(?:applied|started|performed|placed|completed|inserted|intubated|established|"
+                            r"splinted|suctioned|defibrillated|positioned|given|administered|delivered|"
+                            r"decompressed|packed|ventilated|shocked|paced|immobilized|extricated|secured)\b", re.I),
 }
 MEDICATION_CUES = re.compile(r"\b(?:administer\w*|medications?|dose|dosage|give|gave|given|receiv\w+|"
                              r"takes?|taking|taken|took|withheld|tablets?|injected|prescribed|provid\w+|"
-                             r"deliver\w*|consider\w*|attempt\w*|planned)\b", re.I)
+                             r"deliver\w*|pushed|push(?:es)?|bolus(?:ed)?|infus\w*|hung|nebuli[sz]\w*|"
+                             r"flushed|consider\w*|attempt\w*|planned)\b", re.I)
 DOSE_NAME = re.compile(r"^\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z-]{2,79})\b", re.I)
-PROCEDURE_CUES = re.compile(r"\b(?:procedures?|interventions?|perform\w*|complet\w*|appl\w+|placed|"
-                            r"insert\w*|started|attempt\w*|underwent|planned|intubated|splinted|"
-                            r"defibrillated|positioned|suctioned|oxygen (?:was )?administered|administered oxygen)\b", re.I)
+PROCEDURE_CUES = re.compile(r"\b(?:procedures?|interventions?|perform\w*|complet\w*|appl\w+|placed|established|"
+                            r"insert\w*|started|attempt\w*|underwent|planned|intubated|splinted|delivered|"
+                            r"defibrillated|positioned|suctioned|decompressed|packed|ventilated|shocked|"
+                            r"paced|immobilized|extricated|secured|oxygen (?:was )?administered|administered oxygen)\b", re.I)
 PROCEDURES = {
-    "Oxygen administration": r"oxygen(?: therapy| administration| support)?",
-    "IV cannulation": r"iv (?:cannulation|cannula|access|line|insertion)|(?:insert|start|place) an? iv",
-    "Airway intervention": r"airway (?:intervention|adjunct|management)|intubation|intubated|bag valve mask|bvm",
+    "Oxygen administration": r"oxygen(?: therapy| administration| support)?|non[- ]?rebreather|nasal cannula|high[- ]flow oxygen",
+    "IV cannulation": r"iv (?:cannulation|cannula|access|line|insertion)|(?:insert|start|place|establish)\w* (?:an? )?iv(?: access| line)?",
+    "IO cannulation": r"i\.?o\.? (?:cannulation|cannula|access|line|insertion|drill)|intraosseous (?:cannulation|access|line|insertion)",
+    "Airway intervention": r"airway (?:intervention|adjunct|management)|intubation|intubated|bag valve mask|bvm|supraglottic airway|king airway|i[- ]?gel",
     "Airway suction": r"(?:airway |oral )?suction(?:ed|ing)?",
-    "Wound dressing": r"(?:wound |sterile |pressure )?dressing",
-    "Bleeding control": r"(?:bleeding|haemorrhage|hemorrhage) control|direct pressure",
+    "Wound dressing": r"(?:wound |sterile |pressure )?dressing|wound packing",
+    "Bleeding control": r"(?:bleeding|haemorrhage|hemorrhage) control|direct pressure|hemostatic gauze",
     "Tourniquet application": r"tourniquet(?: application)?",
+    "Needle decompression": r"needle decompression|chest decompression|needle thoracostomy",
+    "Chest seal": r"(?:vented |occlusive )?chest seal",
     "Splint application": r"splint(?: application|ing|ed)?",
-    "Cervical immobilization": r"cervical (?:collar|immobili[sz]ation)|c[ -]collar",
+    "Cervical immobilization": r"cervical (?:collar|immobili[sz]ation)|c[ -]collar|spinal immobilization",
+    "Pelvic binder": r"pelvic (?:binder|sling|wrap)",
     "CPR": r"cpr|cardiopulmonary resuscitation|chest compressions",
     "Defibrillation": r"defibrillat(?:ion|ed)|aed shock",
+    "ECG monitoring": r"12[- ]?lead (?:ecg|ekg)|cardiac monitor(?:ing)?",
     "Patient positioning": r"recovery position|patient positioning|placed (?:supine|prone|upright)",
 }
 PROCEDURE_RULES = {label: re.compile(rf"\b(?:{pattern})\b", re.I) for label, pattern in PROCEDURES.items()}
@@ -62,9 +72,11 @@ PAIN = re.compile(rf"\b(?:(?P<severity>{SEVERITY}) )?"
                   rf"(?:(?:(?P<side>{SIDE}) )?(?P<site>{SITE}|abdominal) pain|"
                   rf"pain (?:in|at|of|around) (?:(?:the|his|her|their) )?(?:(?P<side_after>{SIDE}) )?(?P<site_after>{SITE}))\b",
                   re.I)
-FINDINGS = re.compile(r"\b(?:dizziness|nausea|headache|confusion|bleeding|wheezing|swelling|"
+FINDINGS = re.compile(r"\b(?:dizziness|nausea|headache|confusion|bleeding(?!\s+control\b)|wheezing|swelling|"
                       r"shortness of breath|breathing (?:is |was )?(?:easier|difficult|worse)|"
-                      r"asthma|fracture|unresponsive|responsive|unconscious|conscious|laceration|abrasion)\b", re.I)
+                      r"asthma|fracture|unresponsive|responsive|unconscious|conscious|laceration|abrasion|"
+                      r"cyanosis|diaphoresis|hemorrhage(?!\s+control\b)|haemorrhage(?!\s+control\b)|hypoxia|tachycardia|bradycardia|"
+                      r"hypotension|seizure|syncope|altered mental status|stridor|respiratory distress)\b", re.I)
 VITAL_RULES = {
     "Blood Pressure": (r"blood pressure|B\.?P\.?", r"mm\s*Hg|millimet(?:er|re)s? of mercury"),
     "Heart Rate": (r"heart rate|pulse", r"bpm|beats per minute"),
@@ -203,7 +215,7 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
     if PROCEDURE_CUES.search(clause) or PLANNED.search(clause) or INCOMPLETE.search(clause):
         sites = list(SITE_RULE.finditer(clause))
         for label, rule in PROCEDURE_RULES.items():
-            for match in rule.finditer(clause):
+            if match := rule.search(clause):
                 after = clause[match.end():]
                 # A saturation mention is evidence for a vital sign, rather than an oxygen intervention.
                 if label == "Oxygen administration" and re.match(r"\s+saturation\b", after, re.I):
@@ -271,7 +283,9 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
                 fields["site"] = site[2].lower()
                 if site[1]:
                     fields["laterality"] = site[1].lower()
-        candidates.append(Candidate("finding", match[0].lower(), start + match.start(), start + match.end(), fields))
+        candidate = Candidate("finding", match[0].lower(), start + match.start(), start + match.end(), fields)
+        if not any(intersects(candidate, other) for other in candidates):
+            candidates.append(candidate)
 
     medication_context = bool(MEDICATION_CUES.search(clause))
     has_dose = bool(DOSE.search(clause))
@@ -343,7 +357,7 @@ def unrecognized_medication(clause: str, start: int) -> Candidate | None:
     if len(doses) != 1:
         return None
     dose = doses[0]
-    if not re.search(r"\b(?:gave|given|administered|received)\s+$", clause[:dose.start()], re.I):
+    if not re.search(r"\b(?:gave|given|administered|received|pushed|infused|bolused|delivered)\s+$", clause[:dose.start()], re.I):
         return None
     name = DOSE_NAME.match(clause[dose.end():])
     if not name or name["name"].casefold() in CONTEXTUAL_TERMS | {

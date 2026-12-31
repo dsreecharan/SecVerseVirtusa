@@ -48,14 +48,23 @@ ALIASES = {
     "correct": {"correct the last medication entry", "correct last medication entry", "correct that medication"},
     "correct_vital": {"correct the last vital sign", "correct that vital sign", "correct the measurement", "change the last reading"},
     "correct_procedure": {"correct the last procedure", "correct that procedure"},
-    "correct_focus": {"no correct that", "correct that", "correct the last entry"},
+    "correct_focus": {
+        "no correct that", "correct that", "correct the last entry", "correct the entry",
+        "correct this entry", "correct entry", "correct last entry",
+        "edit the entry", "edit that entry", "edit this entry", "edit the last entry",
+        "fix the entry", "fix that entry", "fix this entry", "fix the last entry",
+        "modify the entry", "modify that entry", "update the entry", "update that entry",
+    },
     "summary": {"summarize the patient", "summarize patient", "summarise patient", "patient summary", "prepare handover",
                 "give me the patient summary", "give me the patient's summary", "give me a patient summary",
                 "give me the summary", "give me a summary", "summary", "summarize", "read summary",
                 "prepare the handover", "what findings have we confirmed", "what have we confirmed", "confirmed findings"},
-    "close": {"close encounter", "close the encounter", "end encounter", "end the encounter",
-              "finish encounter", "finish the encounter", "close patient chart", "close the chart"},
-    "close_confirm": {"confirm close", "confirm encounter closure", "confirm close encounter", "close confirm"},
+    "close": {"close encounter", "close the encounter", "close this encounter", "closed encounter",
+              "end encounter", "end the encounter", "end this encounter",
+              "finish encounter", "finish the encounter", "finish this encounter",
+              "close patient chart", "close the chart"},
+    "close_confirm": {"confirm close", "confirm closed", "confirmed close",
+                      "confirm encounter closure", "confirm close encounter", "close confirm"},
     "cancel_close": {"cancel close", "cancel encounter closure", "keep open"},
     "report": {"generate clinical report", "generate the clinical report", "generate report", "export handover"},
     "print": {"print clinical report", "print the clinical report", "print report"},
@@ -99,6 +108,15 @@ class ManualPreview:
 
 FILLERS = ("hey secverse ", "hey sec verse ", "secverse ", "sec verse ", "hey jarvis ", "jarvis ",
            "please ", "okay ", "ok ", "yes ", "yeah ", "uh ", "um ")
+INLINE_ENTRY_CORRECTION = re.compile(
+    r"^(?:(?:actually|no|wait|sorry|please|okay|ok)[,\s]+)*"
+    r"(?:correct\s+(?:the\s+|this\s+|that\s+)?(?:last\s+)?entry|"
+    r"fix\s+(?:the\s+|this\s+|that\s+)?(?:last\s+)?entry|"
+    r"change\s+(?:the\s+|this\s+|that\s+)?(?:last\s+)?entry|"
+    r"edit\s+(?:the\s+|this\s+|that\s+)?(?:last\s+)?entry)"
+    r"[,:\s]+(?:to\s+)?(.+)$",
+    re.I | re.S,
+)
 
 
 def parse_intent(text: str) -> str | None:
@@ -285,6 +303,13 @@ class Encounters:
         if MEDICATION_NAME_COMMAND.fullmatch(text) or re.match(r"^correction\b", text, re.I) or (
                 current.get("correction_target") and self.correction_answer(current, text)):
             return self.correct(current, text, source)
+        if inline := INLINE_ENTRY_CORRECTION.match(text):
+            remainder = inline.group(1).strip()
+            target_id = current.get("correction_target") or current.get("focus")
+            if not target_id:
+                candidates = [e for e in usable(current["events"]) if e.get("kind") != "device"]
+                target_id = candidates[-1]["id"] if candidates else None
+            return self.correct(current, remainder, source, target_id=target_id)
         return self.record(current, text, source)
 
     def change_state(self, current: dict, intent: str, source: dict | None = None) -> Reply:
@@ -677,15 +702,20 @@ class Encounters:
         return describe(entry)
 
     def request_correction(self, current: dict, kind: str | None, name: str | None = None) -> Reply:
-        candidates = usable(current["events"])
-        entry = next((event for event in reversed(candidates) if (
-            event["kind"] == kind and (name is None or event["label"] == name)
-            if kind else event["id"] == current.get("focus"))), None)
+        candidates = [event for event in usable(current["events"]) if event.get("kind") != "device"]
+        if kind:
+            entry = next((event for event in reversed(candidates)
+                          if event["kind"] == kind and (name is None or event["label"] == name)), None)
+        else:
+            focus_id = current.get("focus")
+            entry = next((event for event in reversed(candidates) if event["id"] == focus_id), None)
+            if entry is None and candidates:
+                entry = candidates[-1]
         if not entry:
             return Reply(f"There is no {kind} entry to correct." if kind else "Please identify the entry to correct.")
         current["correction_target"] = entry["id"]
         self.store.save(current, "correction_requested", {"event_id": entry["id"]})
-        if kind == "vital":
+        if entry["kind"] == "vital":
             return Reply(f"Correcting {entry['label']}. Repeat the measurement name, value, and unit.")
         if entry["kind"] == "medication":
             return Reply(f"Correcting {entry['label']}. State the corrected name, dose, or route.")
@@ -699,10 +729,15 @@ class Encounters:
         if entry["kind"] == "medication":
             return bool(re.match(r"^(?:the )?(?:dose|route|it was|that medication)|^\d", text, re.I)
                         or (len(text.split()) <= 7 and medication_fields(text)
-                            and not re.search(r"\b(?:gave|given|received|administered)\b", text, re.I)))
+                            and not re.search(r"\b(?:gave|given|received|administered|pushed)\b", text, re.I)))
         if entry["kind"] == "vital":
             return any(item["label"] == entry["label"] for item in extract_events(text, []))
-        return bool(re.match(rf"^(?:it was|the time|at|(?:the )?(?:{SIDE}) (?:{SITE}))\b", text, re.I))
+        if re.match(rf"^(?:actually|it was|it is|the time|at|(?:the )?(?:{SIDE}) (?:{SITE}))\b", text, re.I):
+            return True
+        parsed = extract_events(text, [])
+        if len(parsed) == 1 and parsed[0]["kind"] == entry["kind"]:
+            return True
+        return entry["kind"] == "observation" and len(text.split()) <= 10
 
     def correct(self, current: dict, text: str, source: dict | None, *, target_id: str | None = None) -> Reply:
         candidates = usable(current["events"])
@@ -763,6 +798,49 @@ class Encounters:
             if side:
                 fields = {"laterality": side[1].lower(), "site": original["fields"]["site"]}
         if not fields and not clock["clinical_time"] and not correction_name:
+            if explicit:
+                cleaned_body = re.sub(r"^(?:actually|no|it was|it is)[,:\s]+", "", corrected_text, flags=re.I).strip()
+                if cleaned_body:
+                    rebuilt = extract_events(cleaned_body, self.extract(cleaned_body))
+                    if len(rebuilt) == 1:
+                        new_entry = rebuilt[0]
+                        fields = None
+                        source_id = self.add_utterance(current, text, source)
+                        correction = deepcopy(original)
+                        original_capture = utterance_capture_times(current).get(original.get("utterance_id"))
+                        if original_time := narration_clinical_time(original, original_capture):
+                            correction.update(clinical_time=original_time, time_source="narration")
+                        supersedes = (original["supersedes"] if original.get("supersedes")
+                                      and original["verification"] in PENDING else original["id"])
+                        if supersedes != original["id"]:
+                            original["verification"] = "superseded"
+                        for opt_key in ("medication_identity", "normalized_route", "assertion_detail"):
+                            if opt_key in new_entry:
+                                correction[opt_key] = new_entry[opt_key]
+                            else:
+                                correction.pop(opt_key, None)
+                        correction.update(
+                            id=str(uuid4()), utterance_id=source_id, created_at=utc_now(),
+                            verification="pending", confirmed_at=None,
+                            extraction_method="spoken correction", supersedes=supersedes,
+                            replaces_draft=original["id"], version=original["version"] + 1,
+                            kind=new_entry["kind"], label=new_entry["label"], assertion=new_entry["assertion"],
+                            fields=new_entry["fields"], text=text, span=[0, len(text)],
+                            clause_span=[0, len(text)], assertion_span=[0, len(text)],
+                            entities=new_entry["entities"], unresolved=new_entry["unresolved"],
+                            documentation_quality=new_entry["documentation_quality"], corrected_at=None,
+                        )
+                        if new_entry.get("clinical_time"):
+                            correction["clinical_time"] = new_entry["clinical_time"]
+                            correction["time_source"] = new_entry["time_source"]
+                        correction["relationships"] = []
+                        relate(correction, "corrects", original)
+                        current["events"].append(correction)
+                        current.update(focus=correction["id"], correction_target=None)
+                        self.store.save(current, "correction_recorded",
+                                        {"replacement": correction, "original_id": original["id"]})
+                        return Reply("Correction captured. " + describe(correction) + " Say confirm or reject the entry.",
+                                     review_target=self.target(correction))
             return Reply("Please state the corrected site or time.")
         source_id = self.add_utterance(current, text, source)
         correction = deepcopy(original)
