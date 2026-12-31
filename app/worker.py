@@ -12,6 +12,7 @@ import sounddevice as sd
 from PySide6.QtCore import QThread, Signal
 
 from app.audio.capture import Capture, Segmenter, Utterance
+from app.audio.models import RATE, extract_wake_command
 from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import machine
 from app.encounters import ReviewTarget
@@ -52,6 +53,7 @@ class Worker(QThread):
         self.commands = Queue()
         self.stop = Event()
         self.capture = None
+        self.standby_segmenter = None
         self.listening_until = 0.0
         self.mic_retry_at = 0.0
         self.measure_at = 0.0
@@ -78,6 +80,7 @@ class Worker(QThread):
         try:
             self.service = VoiceService(self.settings, self.state.emit, defer_clinical=True)
             self.segmenter = Segmenter(self.service.vad, self.settings.silence_seconds)
+            self.standby_segmenter = Segmenter(self.service.vad, min(0.45, self.settings.silence_seconds))
             if self.settings.noise_suppression:
                 self.microphone_processing = MicrophoneProcessing()
             self.ready.emit({"whisper": f"{self.service.whisper.device} / {self.service.whisper.compute}",
@@ -267,6 +270,8 @@ class Worker(QThread):
 
     def standby(self) -> None:
         self.listening_until = 0
+        if self.standby_segmenter:
+            self.standby_segmenter.reset()
         self.service.wake.reset()
         paused = self.current and self.current["status"] == "paused"
         self.state.emit("Paused · say the wake phrase to resume" if paused else "Wake-word listening")
@@ -321,10 +326,25 @@ class Worker(QThread):
                     if self.capture.frames.empty():
                         return
                     continue
-            if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
-                self.arm()
-                self.wake_detected.emit()
-                self.segmenter.feed(frame)
+            if self.settings.wake_phrase.casefold() == "hey jarvis":
+                if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
+                    self.arm()
+                    self.wake_detected.emit()
+                    self.segmenter.feed(frame)
+            else:
+                if self.microphone_processing:
+                    frame = self.microphone_processing.process(frame)
+                standby_utterance = self.standby_segmenter.feed(frame)
+                if standby_utterance is not None and not standby_utterance.truncated:
+                    if standby_utterance.pcm.size <= RATE * 5:
+                        transcript = self.service.whisper.transcribe(standby_utterance.pcm)
+                        matched, remainder = extract_wake_command(transcript.text, self.settings.wake_phrase)
+                        if matched:
+                            self.arm()
+                            self.wake_detected.emit()
+                            if remainder:
+                                self.process(standby_utterance, pre_transcribed=(transcript, remainder))
+                            return
             if self.capture.frames.empty():
                 return
 
@@ -360,6 +380,8 @@ class Worker(QThread):
 
     def input_loss(self, reason: str) -> None:
         self.segmenter.reset()
+        if self.standby_segmenter:
+            self.standby_segmenter.reset()
         if self.microphone_processing:
             self.microphone_processing.reset()
         self.service.wake.reset()
@@ -372,13 +394,14 @@ class Worker(QThread):
         self.repeat_after_loss = True
         self.speak(message, play=self.listen)
 
-    def process(self, utterance: Utterance, source: str = "microphone") -> None:
+    def process(self, utterance: Utterance, source: str = "microphone",
+                pre_transcribed: tuple | None = None) -> None:
         if utterance.truncated:
             self.input_loss("utterance reached its time limit before speech ended")
             return
         self.state.emit("Processing · microphone buffering" if self.capture else "Processing local audio")
         try:
-            reply, evidence = self.service.route(utterance, source)
+            reply, evidence = self.service.route(utterance, source, pre_transcribed=pre_transcribed)
             self.transcript.emit(evidence)
             self.publish()
             if reply.operation in {"report", "print", "closed"}:

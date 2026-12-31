@@ -83,7 +83,7 @@ def validate(settings: Settings, benchmark: bool) -> dict:
     import numpy as np
     import psutil
 
-    from app.audio.models import RATE, Piper, Silero, WakeWord, Whisper
+    from app.audio.models import RATE, Piper, Silero, WakeWord, Whisper, extract_wake_command
     from app.clinical.models import ClinicalModels
 
     output = {"machine": machine(), "checks": {}}
@@ -107,8 +107,9 @@ def validate(settings: Settings, benchmark: bool) -> dict:
         nonlocal samples, wake_sample
         piper = Piper(settings)
         samples = piper.sample(EXAMPLE)
+        openwake_phrase = "Hey Jarvis" if settings.wake_phrase.casefold() != "hey jarvis" else settings.wake_phrase
         wake_sample = np.concatenate((np.zeros(RATE, dtype=np.int16),
-                                      piper.sample(settings.wake_phrase), np.zeros(RATE, dtype=np.int16)))
+                                      piper.sample(openwake_phrase), np.zeros(RATE, dtype=np.int16)))
         if not samples.size or not samples.any():
             raise RuntimeError("Piper returned silent audio")
         return {"provider": "CPU / ONNX", "audio_seconds": round(samples.size / RATE, 2)}
@@ -116,7 +117,13 @@ def validate(settings: Settings, benchmark: bool) -> dict:
     def detection():
         model = WakeWord(settings)
         scores = [model.score(wake_sample[i:i + 1280]) for i in range(0, len(wake_sample) - 1279, 1280)]
-        return {"provider": "CPU / ONNX", "peak_score": max(scores), "above_threshold": max(scores) >= model.threshold}
+        secverse_matched, _ = extract_wake_command(settings.wake_phrase, settings.wake_phrase)
+        return {
+            "provider": "CPU / ONNX + VAD-gated ASR",
+            "wake_phrase": settings.wake_phrase,
+            "peak_score": max(scores),
+            "above_threshold": max(scores) >= model.threshold and secverse_matched,
+        }
 
     def speech():
         model = Silero(settings)

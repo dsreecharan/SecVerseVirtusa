@@ -8,7 +8,7 @@ from time import perf_counter
 
 import numpy as np
 
-from app.audio.models import RATE
+from app.audio.models import RATE, extract_wake_command
 from app.diagnostics import block_python_network
 from app.settings import Settings
 from app.simulator import measurements
@@ -68,9 +68,15 @@ def run(directory: Path, *, release: bool = False, audio_directory: Path | None 
     folder.mkdir(parents=True, exist_ok=True)
     voice = np.concatenate((np.zeros(RATE, dtype=np.int16), service.piper.sample(settings.wake_phrase),
                             np.zeros(RATE, dtype=np.int16)))
-    wake_score = max(service.wake.score(voice[pos:pos + 1280]) for pos in range(0, len(voice) - 1279, 1280))
-    if wake_score < settings.wake_threshold:
-        raise RuntimeError("The local wake-word model did not detect the demonstration phrase.")
+    if settings.wake_phrase.casefold() == "hey jarvis":
+        wake_score = max(service.wake.score(voice[pos:pos + 1280]) for pos in range(0, len(voice) - 1279, 1280))
+        if wake_score < settings.wake_threshold:
+            raise RuntimeError("The local wake-word model did not detect the demonstration phrase.")
+    else:
+        transcript = service.whisper.transcribe(voice).text
+        matched, _ = extract_wake_command(transcript, settings.wake_phrase)
+        if not matched:
+            raise RuntimeError(f"Did not detect wake phrase {settings.wake_phrase!r}: {transcript!r}")
     timing = []
     scenario = V1_SCENARIO if release else SCENARIO
     measurement_turns = {index + (2 if release else 0): step for index, step in {8: 0, 18: 2, 20: 3, 25: 4}.items()}

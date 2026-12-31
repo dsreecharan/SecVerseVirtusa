@@ -9,7 +9,7 @@ from time import perf_counter
 import numpy as np
 
 from app.audio.capture import CHUNK, Frame, Segmenter
-from app.audio.models import RATE
+from app.audio.models import RATE, extract_wake_command
 from app.reporting import verify_export
 from app.settings import Settings
 from app.storage import Store, utc_now
@@ -23,8 +23,13 @@ def encounter_self_test(settings: Settings) -> dict:
         startup = perf_counter() - began
         wake_sample = np.concatenate((np.zeros(RATE, dtype=np.int16), service.piper.sample(settings.wake_phrase),
                                       np.zeros(RATE, dtype=np.int16)))
-        wake = max(service.wake.score(wake_sample[index:index + CHUNK])
-                   for index in range(0, len(wake_sample) - CHUNK + 1, CHUNK))
+        if settings.wake_phrase.casefold() == "hey jarvis":
+            wake = max(service.wake.score(wake_sample[index:index + CHUNK])
+                       for index in range(0, len(wake_sample) - CHUNK + 1, CHUNK))
+        else:
+            wake_transcript = service.whisper.transcribe(wake_sample).text
+            matched, _ = extract_wake_command(wake_transcript, settings.wake_phrase)
+            wake = 1.0 if matched else 0.0
         segmenter = Segmenter(service.vad, settings.silence_seconds)
         transcripts = []
         for text in ("Start a patient record.", "At fourteen ten a splint was applied.", "Confirm that entry.",

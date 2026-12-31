@@ -15,7 +15,7 @@ class Settings:
     asr_device: str = "auto"
     compute: str = "int8_float16"
     wake_model: str = "hey_jarvis_v0.1.onnx"
-    wake_phrase: str = "Hey Jarvis"
+    wake_phrase: str = "Hey SecVerse"
     wake_threshold: float = 0.5
     noise_suppression: bool = True
     silence_seconds: float = 0.8

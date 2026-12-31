@@ -21,7 +21,7 @@ def main() -> int:
     parser.add_argument("--speaker", type=int)
     parser.add_argument("--raw-mic", action="store_true", help="Bypass WebRTC noise suppression")
     parser.add_argument("--wake-model", default="hey_jarvis_v0.1.onnx")
-    parser.add_argument("--wake-phrase", default="Hey Jarvis")
+    parser.add_argument("--wake-phrase", default="Hey SecVerse")
     parser.add_argument("--follow-up-seconds", type=float, default=12, help="Idle time for standby follow-up")
     parser.add_argument("--encounter-listen-seconds", type=float, default=45, help="Idle time within an encounter")
     parser.add_argument("--simulator-scenario", choices=tuple(SCENARIOS), default="transport-demo")

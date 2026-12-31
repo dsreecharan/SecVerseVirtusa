@@ -11,7 +11,7 @@ from time import monotonic, perf_counter, sleep
 import numpy as np
 
 from app.audio.capture import Frame, Segmenter, Utterance
-from app.audio.models import RATE
+from app.audio.models import RATE, extract_wake_command
 from app.diagnostics import block_python_network
 from app.settings import Settings
 from app.simulator import measurements
@@ -82,10 +82,17 @@ def run(directory: Path) -> Path:
     started = perf_counter()
     wake = np.concatenate((np.zeros(RATE, dtype=np.int16), service.piper.sample(settings.wake_phrase),
                            np.zeros(RATE, dtype=np.int16)))
-    score = max(service.wake.score(wake[i:i + 1280]) for i in range(0, wake.size - 1279, 1280))
-    if score < settings.wake_threshold:
-        raise RuntimeError("openWakeWord did not detect the synthetic activation phrase")
-    print(f"Detected the synthetic wake phrase (score {score:.3f})", flush=True)
+    if settings.wake_phrase.casefold() == "hey jarvis":
+        score = max(service.wake.score(wake[i:i + 1280]) for i in range(0, wake.size - 1279, 1280))
+        if score < settings.wake_threshold:
+            raise RuntimeError("openWakeWord did not detect the synthetic activation phrase")
+        print(f"Detected the synthetic wake phrase (score {score:.3f})", flush=True)
+    else:
+        transcript = service.whisper.transcribe(wake).text
+        matched, _ = extract_wake_command(transcript, settings.wake_phrase)
+        if not matched:
+            raise RuntimeError(f"Did not detect wake phrase {settings.wake_phrase!r}: {transcript!r}")
+        print(f"Detected the synthetic wake phrase ({transcript!r})", flush=True)
     for index, text in enumerate(STEPS, 1):
         spoken = segment(service, local_sample(service, clip_directory, index, text))
         reply, evidence = service.route(spoken, "synthetic_audio")

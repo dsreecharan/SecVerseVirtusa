@@ -96,7 +96,8 @@ class ManualPreview:
     lineage: tuple[tuple[str, str], ...]
 
 
-FILLERS = ("hey jarvis ", "jarvis ", "please ", "okay ", "ok ", "yes ", "yeah ", "uh ", "um ")
+FILLERS = ("hey secverse ", "hey sec verse ", "secverse ", "sec verse ", "hey jarvis ", "jarvis ",
+           "please ", "okay ", "ok ", "yes ", "yeah ", "uh ", "um ")
 
 
 def parse_intent(text: str) -> str | None:

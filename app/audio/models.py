@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import io
 import os
+import re
 import site
 import sys
 import time
@@ -19,10 +20,32 @@ from app.settings import Settings, offline_environment
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 CLINICAL_HOTWORDS = (
+    "SecVerse, Hey SecVerse, "
     "Aspirin, Epinephrine, Morphine, Fentanyl, Midazolam, Ondansetron, Salbutamol, Albuterol, Diphenhydramine, "
     "Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, Dextrose, Oxygen, Pain score, "
     "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous."
 )
+SECVERSE_WAKE_PREFIX = re.compile(
+    r"^\s*(?:(?:hey|hi|ok|okay)[,\s]+)?(?:sec[\s-]*verse|secverse|sec[\s-]*first|sick[\s-]*verse|"
+    r"second[\s-]*verse|tech[\s-]*verse|sex[\s-]*verse)\b[\s,.!?]*(.*)$",
+    re.I | re.S,
+)
+
+
+def extract_wake_command(text: str, wake_phrase: str) -> tuple[bool, str]:
+    """Check whether transcript starts with the configured wake phrase and return (matched, remainder)."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False, ""
+    if "secverse" in wake_phrase.casefold().replace(" ", ""):
+        match = SECVERSE_WAKE_PREFIX.match(cleaned)
+        if match:
+            return True, match.group(1).strip()
+    prefix = r"[,\s]+".join(map(re.escape, wake_phrase.split()))
+    match = re.match(r"^\s*" + prefix + r"\b[\s,.!?]*(.*)$", cleaned, flags=re.I | re.S)
+    if match:
+        return True, match.group(1).strip()
+    return False, cleaned
 _dll_directories = []
 
 

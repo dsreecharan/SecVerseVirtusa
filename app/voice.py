@@ -8,7 +8,7 @@ from threading import Event, Thread
 from time import monotonic
 
 from app.audio.capture import Utterance
-from app.audio.models import Piper, Silero, WakeWord, Whisper
+from app.audio.models import Piper, Silero, WakeWord, Whisper, extract_wake_command
 from app.clinical.models import ClinicalModels
 from app.encounters import Encounters, Reply, parse_intent
 from app.reporting import Export, generate, verify_export
@@ -75,15 +75,18 @@ class VoiceService:
             return []
         return self.models.extract(text)
 
-    def route(self, audio: Utterance, source: str = "microphone") -> tuple[Reply, dict]:
+    def route(self, audio: Utterance, source: str = "microphone",
+              pre_transcribed: tuple | None = None) -> tuple[Reply, dict]:
         if audio.truncated:
             raise ValueError("The utterance exceeded the capture limit before speech ended.")
         began = monotonic()
-        self.progress("Transcribing · microphone buffering")
-        output = self.whisper.transcribe(audio.pcm)
+        if pre_transcribed is not None:
+            output, text = pre_transcribed
+        else:
+            self.progress("Transcribing · microphone buffering")
+            output = self.whisper.transcribe(audio.pcm)
+            _, text = extract_wake_command(output.text, self.settings.wake_phrase)
         transcribed = monotonic()
-        prefix = r"[,\s]+".join(map(re.escape, self.settings.wake_phrase.split()))
-        text = re.sub(r"^\s*" + prefix + r"\b[\s,.!?]+", "", output.text, flags=re.I).strip()
         evidence = {
             "source": source, "captured_at": audio.captured_at, "transcribed_at": utc_now(),
             "asr": {"model": "deepdml/faster-whisper-large-v3-turbo-ct2", **asdict(output)},

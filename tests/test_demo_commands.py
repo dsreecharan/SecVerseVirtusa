@@ -76,8 +76,17 @@ def test_screenshot_demo_command_flow_and_ui(tmp_path, monkeypatch):
 
 
 def test_whisper_filler_variants_and_manual_edit(tmp_path):
+    from app.audio.models import extract_wake_command
+
+    matched, cmd = extract_wake_command("Hey SecVerse, please open a fresh patient chart.", "Hey SecVerse")
+    assert matched and cmd == "please open a fresh patient chart."
+    matched_var, cmd_var = extract_wake_command("Hey sec first.", "Hey SecVerse")
+    assert matched_var and cmd_var == ""
+
     encounters = Encounters(Store(tmp_path), lambda _: [])
-    assert encounters.handle("Hey Jarvis, please open a fresh patient chart.").text == "New synthetic patient encounter started."
+    assert encounters.handle("Hey SecVerse, please open a fresh patient chart.").text == "New synthetic patient encounter started."
+    assert encounters.handle("Hey SecVerse, close encounter.").text == "0 entries remain unverified. Say confirm close to finish, or cancel close to continue."
+    assert encounters.handle("Cancel close.").text == "Encounter closure cancelled."
     encounters.handle("At 14 10, a splint was applied.")
     assert encounters.handle("Okay, yes, that's right.").text == "Entry confirmed."
     splint = encounters.active()["events"][-1]
