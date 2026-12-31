@@ -505,6 +505,13 @@ class Window(QMainWindow):
         confirmation_layout.addWidget(self.confirmation_title)
         confirmation_layout.addWidget(self.confirmation_hint)
         confirmation_layout.addWidget(self.pending, 1)
+        self.overview_confirm_btn = self.make_button("Confirm", "activity",
+                                                     lambda: self.submit_manual("confirm previous entry"), primary=True)
+        self.overview_confirm_all_btn = self.make_button("Confirm all", "clipboard-list",
+                                                         lambda: self.submit_manual("confirm all"))
+        confirm_actions = row_layout(self.overview_confirm_btn, self.overview_confirm_all_btn)
+        confirm_actions.addStretch()
+        confirmation_layout.addLayout(confirm_actions)
         columns.addWidget(confirm, 4)
         layout.addLayout(columns, 1)
 
@@ -1194,6 +1201,9 @@ class Window(QMainWindow):
         for button in (self.timeline_read_btn, self.timeline_confirm_btn, self.timeline_confirm_all_btn,
                        self.timeline_reject_btn, self.timeline_defer_btn):
             button.setEnabled(ready and timeline_active)
+        if hasattr(self, "overview_confirm_btn"):
+            self.overview_confirm_btn.setEnabled(ready and open_enc and has_pending)
+            self.overview_confirm_all_btn.setEnabled(ready and open_enc and has_pending)
 
     def submit_manual(self, text: str) -> None:
         if text.strip():

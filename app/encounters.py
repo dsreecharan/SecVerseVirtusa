@@ -38,9 +38,14 @@ ALIASES = {
              "readback pending entry", "read back", "readback", "repeat the last entry", "repeat last entry"},
     "read_medication": {"read back the medication", "readback the medication"},
     "confirm": {"confirm", "confirm that", "confirm it", "confirm that entry", "confirm the entry", "confirm entry",
+                "confirm one", "confirm one entry", "confirm this", "confirm this entry",
                 "confirmed", "that's correct", "thats correct", "that is correct", "that's right", "thats right",
                 "that is right", "yes", "yeah", "approve", "approve that", "looks good"},
-    "confirm_all": {"confirm all entries", "confirm all"},
+    "confirm_last": {"confirm previous", "confirm previous entry", "confirm the previous entry",
+                     "confirm last", "confirm last entry", "confirm the last entry",
+                     "confirm latest", "confirm latest entry", "confirm the latest entry"},
+    "confirm_all": {"confirm all entries", "confirm all", "confirm every entry", "confirm all pending",
+                    "confirm all pending entries", "confirm everything", "approve all", "approve all entries"},
     "reject": {"reject", "reject that", "reject that entry", "reject the entry", "reject entry",
                "cancel entry", "discard", "discard that"},
     "defer": {"skip this clarification", "defer clarification", "skip entry", "skip", "skip that",
@@ -282,8 +287,8 @@ class Encounters:
             return Reply("Say start a new encounter to begin.")
         if intent in {"close", "close_confirm", "cancel_close", "pause", "resume", "connect", "disconnect", "summary"}:
             return self.change_state(current, intent, source)
-        if intent in {"read", "read_medication", "confirm", "confirm_all", "reject", "defer"}:
-            if current["close_requested"] and intent in {"confirm", "confirm_all"}:
+        if intent in {"read", "read_medication", "confirm", "confirm_last", "confirm_all", "reject", "defer"}:
+            if current["close_requested"] and intent in {"confirm", "confirm_last", "confirm_all"}:
                 return Reply("Say confirm close to end the encounter, or cancel close.")
             return self.review(current, intent, source)
         if intent in {"correct", "correct_vital", "correct_named_vital", "correct_procedure", "correct_focus"}:
@@ -608,17 +613,19 @@ class Encounters:
             self.store.save(current, "entry_read_back", {"event_id": selected["id"]})
             return Reply(describe(selected) + " Say confirm, reject, or skip this clarification.",
                          review_target=self.target(selected))
+        if intent == "confirm_last":
+            selected = pending[-1]
         if not selected and len(pending) != 1:
             return Reply("Several entries await verification. Say read back pending entries first.")
         selected = selected or pending[0]
-        if intent == "confirm" and selected["unresolved"]:
+        if intent in {"confirm", "confirm_last"} and selected["unresolved"]:
             if selected["kind"] == "medication":
                 return Reply(self.medication_prompt(selected).replace("Please state", "Please provide", 1),
                              review_target=self.target(selected))
             return Reply(describe(selected) + " Please provide the missing details, or say skip this clarification.")
         if intent in {"confirm", "reject", "defer"} and not self.heard_readback(self.target(selected), source):
             return Reply("Wait for the entry to be read back. " + describe(selected), review_target=self.target(selected))
-        if intent == "confirm":
+        if intent in {"confirm", "confirm_last"}:
             original = next((event for event in current["events"] if event["id"] == selected.get("supersedes")), None)
             if selected.get("supersedes") and (not original or original["verification"] in {"rejected", "superseded"}):
                 return Reply("The original entry has already changed. Reject this draft before trying again.")
@@ -664,14 +671,6 @@ class Encounters:
         ]
         if not eligible:
             return Reply("No entries are ready to confirm. Review the missing details or corrections in the timeline.")
-        targets = tuple(self.target(event) for event in eligible)
-        batch = (current["id"], targets)
-        captured_at = (source or {}).get("captured_at") or ""
-        all_heard = all(target in self.heard_entries and captured_at >= self.heard_entries[target] for target in targets)
-        if not all_heard and not self.heard_readback(batch, source):
-            details = " ".join(f"Entry {i}. {describe(event)}" for i, event in enumerate(eligible, 1))
-            return Reply(f"{len(eligible)} entries are ready to confirm. {details} Say confirm all entries after the readback.",
-                         review_target=batch)
         timestamp = utc_now()
         for event in eligible:
             self.confirm_entry(current, event, prior_entries.get(event.get("supersedes")), timestamp)

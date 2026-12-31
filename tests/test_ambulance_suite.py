@@ -243,3 +243,29 @@ def test_ambulance_disturbance_rejection_and_speech_over_noise(tmp_path):
         import gc
         del proc, service
         gc.collect()
+
+
+def test_confirm_previous_and_confirm_all_single_turn(ems):
+    mic = {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"}
+    ems.handle("Patient has severe chest pain and shortness of breath.")
+    ems.handle("At 14:10, a splint was applied to the right wrist.")
+
+    # "Confirm previous entry" confirms ONLY the latest pending entry (Splint application)
+    single = ems.handle("Confirm the previous entry.", mic)
+    assert "Entry confirmed." in single.text
+    statuses = {e["label"]: e["verification"] for e in ems.active()["events"]}
+    assert statuses["Splint application"] == "confirmed"
+    assert statuses["chest pain"] == "pending"
+    assert statuses["shortness of breath"] == "pending"
+
+    # Unresolved medication stays held back while all resolved pending entries confirm together in one shot
+    ems.handle("Aspirin was given orally.")
+    ems.handle("Blood pressure is 110 over 70 mmHg.")
+    batch = ems.handle("Confirm all.", mic)
+    assert "Confirmed 3 entries." in batch.text
+    assert "1 entry still needs review." in batch.text
+    final_statuses = {e["label"]: e["verification"] for e in ems.active()["events"]}
+    assert final_statuses["chest pain"] == "confirmed"
+    assert final_statuses["shortness of breath"] == "confirmed"
+    assert final_statuses["Blood Pressure"] == "confirmed"
+    assert final_statuses["Aspirin"] == "pending"
