@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,20 +37,32 @@ class ClinicalModels:
 
         torch.set_num_threads(4)
         self.pipelines = {}
+        self.load_warnings: list[str] = []
         directories = {"medication": "medication-ner", "procedure": "procedure-ner", "vital": "vitals-ner"}
         for kind, directory in directories.items():
             local = settings.asset(f"clinical/{directory}/model.safetensors").parent
-            tokenizer = AutoTokenizer.from_pretrained(local, local_files_only=True, trust_remote_code=False)
-            model = AutoModelForTokenClassification.from_pretrained(
-                local, local_files_only=True, trust_remote_code=False, use_safetensors=True).eval()
-            tokenizer.model_max_length = min(tokenizer.model_max_length, model.config.max_position_embeddings)
-            runner = pipeline("token-classification", model=model, tokenizer=tokenizer,
-                              aggregation_strategy="first", device=-1)
-            self.pipelines[kind] = runner, self._revision(local, "config.json")
+            try:
+                tokenizer = AutoTokenizer.from_pretrained(local, local_files_only=True, trust_remote_code=False)
+                model = AutoModelForTokenClassification.from_pretrained(
+                    local, local_files_only=True, trust_remote_code=False, use_safetensors=True).eval()
+                tokenizer.model_max_length = min(tokenizer.model_max_length, model.config.max_position_embeddings)
+                runner = pipeline("token-classification", model=model, tokenizer=tokenizer,
+                                  aggregation_strategy="first", device=-1)
+                self.pipelines[kind] = runner, self._revision(local, "config.json")
+            except (MemoryError, OSError, RuntimeError) as error:
+                self.load_warnings.append(f"{directory}: {type(error).__name__}: {error}")
+            finally:
+                gc.collect()
         findings = settings.asset("clinical/findings-ner/config.cfg").parent
         settings.asset("clinical/findings-ner/transformer/model")
-        self.findings = spacy.load(findings)
+        self.findings = None
         self.findings_version = self._revision(findings, "meta.json")
+        try:
+            self.findings = spacy.load(findings)
+        except (MemoryError, OSError, RuntimeError) as error:
+            self.load_warnings.append(f"findings-ner: {type(error).__name__}: {error}")
+        finally:
+            gc.collect()
         self._last_extraction: tuple[str, tuple[Entity, ...]] | None = None
 
     @staticmethod
@@ -69,9 +82,10 @@ class ClinicalModels:
                 start, end = int(match["start"]), int(match["end"])
                 entities.append(Entity(kind, str(match["entity_group"]), text[start:end], start, end,
                                        CLINICAL_MODELS[kind], version, float(match["score"])))
-        for span in self.findings(text).ents:
-            entities.append(Entity("finding", span.label_, span.text, span.start_char, span.end_char,
-                                   CLINICAL_MODELS["finding"], self.findings_version))
+        if self.findings is not None:
+            for span in self.findings(text).ents:
+                entities.append(Entity("finding", span.label_, span.text, span.start_char, span.end_char,
+                                       CLINICAL_MODELS["finding"], self.findings_version))
         entities.sort(key=lambda entity: (entity.start, entity.end, entity.kind))
         self._last_extraction = text, tuple(entities)
         return entities

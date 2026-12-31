@@ -23,6 +23,7 @@ from app.voice import VoiceService
 class Worker(QThread):
     state = Signal(str)
     ready = Signal(dict)
+    clinical_status = Signal(str)
     problem = Signal(str)
     level = Signal(int)
     output_level = Signal(int)
@@ -75,17 +76,22 @@ class Worker(QThread):
 
     def run(self) -> None:
         try:
-            self.service = VoiceService(self.settings, self.state.emit)
+            self.service = VoiceService(self.settings, self.state.emit, defer_clinical=True)
             self.segmenter = Segmenter(self.service.vad, self.settings.silence_seconds)
             if self.settings.noise_suppression:
                 self.microphone_processing = MicrophoneProcessing()
             self.ready.emit({"whisper": f"{self.service.whisper.device} / {self.service.whisper.compute}",
                              "fallback": self.service.whisper.fallback_reason,
-                             "clinical": "4 local models / CPU", "audio": "Piper, openWakeWord and Silero / CPU"})
+                             "clinical": "Warming 4 local NER models in background",
+                             "audio": "Piper, openWakeWord and Silero / CPU"})
             self.publish()
             self.diagnostics.emit(machine())
             self.state.emit("Wake-word listening" if self.listen else "Microphone off")
+            notified_clinical = False
             while not self.stop.is_set():
+                if not notified_clinical and self.service._clinical_ready.is_set():
+                    notified_clinical = True
+                    self.clinical_status.emit(self.service.wait_clinical(0))
                 self.check_command()
                 self.simulate()
                 self.read_microphone()

@@ -994,6 +994,7 @@ class Window(QMainWindow):
         worker.output_level.connect(self.output_level)
         worker.problem.connect(self.show_problem)
         worker.ready.connect(self.ready)
+        worker.clinical_status.connect(self._update_clinical_backend_label)
         worker.snapshot.connect(self.update_snapshot)
         worker.simulator_preview.connect(self.update_simulator_preview)
         worker.records.connect(self.update_records)
@@ -1011,6 +1012,7 @@ class Window(QMainWindow):
 
     def ready(self, detail: dict) -> None:
         self.models_ready = True
+        self._runtime_detail = dict(detail)
         self.offline.setText("Offline ready")
         self.backends.setText(
             f"Whisper {detail['whisper'].upper()}  ·  {detail['clinical']}  ·  {detail['audio']}"
@@ -1022,6 +1024,14 @@ class Window(QMainWindow):
         self.inspect_event()
         if detail.get("fallback"):
             self.show_problem("Whisper fell back to CPU. " + detail["fallback"])
+
+    def _update_clinical_backend_label(self, status: str) -> None:
+        detail = getattr(self, "_runtime_detail", None)
+        if detail:
+            detail["clinical"] = status
+            self.backends.setText(
+                f"Whisper {detail['whisper'].upper()}  ·  {detail['clinical']}  ·  {detail['audio']}"
+            )
 
     def set_voice_state(self, state: str) -> None:
         self.voice_state = state

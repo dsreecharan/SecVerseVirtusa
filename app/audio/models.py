@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import io
 import os
 import site
@@ -75,6 +76,7 @@ class Whisper:
             if settings.asr_device == "cuda":
                 raise
             self.fallback_reason = str(error)
+            gc.collect()
             self._load("cpu", "int8")
 
     def _load(self, device: str, compute: str) -> None:
@@ -93,7 +95,9 @@ class Whisper:
             if self.device != "cuda" or self.settings.asr_device != "auto":
                 raise
             self.fallback_reason = str(error)
-            del self.model
+            if hasattr(self, "model"):
+                del self.model
+            gc.collect()
             self._load("cpu", "int8")
             segments = self._decode(samples)
         return Transcript(" ".join(segment["text"] for segment in segments), segments,

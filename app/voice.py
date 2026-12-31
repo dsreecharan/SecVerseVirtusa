@@ -1,35 +1,79 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
+from threading import Event, Thread
 from time import monotonic
 
 from app.audio.capture import Utterance
 from app.audio.models import Piper, Silero, WakeWord, Whisper
 from app.clinical.models import ClinicalModels
-from app.encounters import Encounters, Reply
+from app.encounters import Encounters, Reply, parse_intent
 from app.reporting import Export, generate, verify_export
 from app.settings import Settings
 from app.storage import Store, utc_now
 
 
 class VoiceService:
-    def __init__(self, settings: Settings, progress=lambda _: None):
+    def __init__(self, settings: Settings, progress=lambda _: None, *, defer_clinical: bool = False):
         self.settings = settings
         self.progress = progress
-        progress("Loading local audio models")
-        self.piper = Piper(settings)
-        self.wake = WakeWord(settings)
-        self.vad = Silero(settings)
-        self.whisper = Whisper(settings)
-        self.whisper.transcribe(self.piper.sample("SecVerse is ready."))
-        progress("Loading four local clinical models")
-        self.models = ClinicalModels(settings)
-        self.models.extract("Clinical inference startup check.")
-        self.models.clear_cached_transcript()
+        self.models: ClinicalModels | None = None
+        self._clinical_ready = Event()
+        self._clinical_error: str | None = None
+        self._closing = Event()
         self.store = Store(settings.data)
-        self.encounters = Encounters(self.store, self.models.extract)
+        self.encounters = Encounters(self.store, self._extract)
+
+        progress("Loading speech and audio models")
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="model-init") as pool:
+            whisper_future = pool.submit(Whisper, settings)
+            self.piper = Piper(settings)
+            self.wake = WakeWord(settings)
+            self.vad = Silero(settings)
+            self.whisper = whisper_future.result()
+
+        if defer_clinical:
+            self._clinical_thread: Thread | None = Thread(
+                target=self._load_clinical_background, daemon=True, name="clinical-ner-init"
+            )
+            self._clinical_thread.start()
+        else:
+            self._load_clinical_sync()
+
+    def _load_clinical_sync(self) -> None:
+        self.progress("Loading four local clinical models")
+        self.models = ClinicalModels(self.settings)
+        self._clinical_ready.set()
+
+    def _load_clinical_background(self) -> None:
+        try:
+            if not self._closing.is_set():
+                self.models = ClinicalModels(self.settings)
+        except Exception as error:
+            self._clinical_error = f"{type(error).__name__}: {error}"
+        finally:
+            self._clinical_ready.set()
+
+    def wait_clinical(self, timeout: float | None = None) -> str:
+        self._clinical_ready.wait(timeout=timeout)
+        if self.models is None:
+            return self._clinical_error or "Deterministic rules only (low-memory fallback)"
+        loaded = len(self.models.pipelines) + (1 if self.models.findings is not None else 0)
+        if self.models.load_warnings:
+            return f"{loaded}/4 clinical NER models · rules fallback"
+        return "4 local models / CPU"
+
+    def _extract(self, text: str):
+        if parse_intent(text):
+            return []
+        if not self._clinical_ready.is_set():
+            self._clinical_ready.wait(timeout=15.0)
+        if self.models is None:
+            return []
+        return self.models.extract(text)
 
     def route(self, audio: Utterance, source: str = "microphone") -> tuple[Reply, dict]:
         if audio.truncated:
@@ -45,7 +89,7 @@ class VoiceService:
             "asr": {"model": "deepdml/faster-whisper-large-v3-turbo-ct2", **asdict(output)},
         }
         verification = self.encounters.handle(text, evidence) if text else Reply("Please state the command or details.")
-        if verification.operation == "closed":
+        if verification.operation == "closed" and self.models is not None:
             self.models.clear_cached_transcript()
         finished = monotonic()
         metrics = {**evidence["asr"], "captured_at": evidence["captured_at"],
@@ -56,7 +100,9 @@ class VoiceService:
         return verification, metrics
 
     def close(self) -> None:
-        self.models.clear_cached_transcript()
+        self._closing.set()
+        if self.models is not None:
+            self.models.clear_cached_transcript()
 
     def export(self, encounter_id: str | None = None) -> Export:
         target = encounter_id or self.encounters.last_id
