@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from app.settings import Settings
+from scripts.download_models import (
+    HF_SNAPSHOTS,
+    PIPER_FILES,
+    RELEASE_FILES,
+    _manifest_hashes,
+    _safe_destination,
+    provision_models,
+)
+
+
+def test_safe_destination_rejects_traversal(tmp_path):
+    target = _safe_destination(tmp_path, "asr/whisper-large-v3-turbo")
+    assert target.is_relative_to(tmp_path.resolve())
+    with pytest.raises(ValueError, match="Unsafe model destination"):
+        _safe_destination(tmp_path, "../escape")
+
+
+def test_provision_models_downloads_missing_and_verifies_hashes(tmp_path, monkeypatch):
+    import huggingface_hub
+    import urllib.request
+    import scripts.download_models as dm
+
+    models_root = tmp_path / "models"
+    manifest = json.loads((Path(__file__).resolve().parents[1] / "config" / "models.json").read_text(encoding="utf-8"))
+    fake_contents = {rel: f"fake-bytes-{rel}".encode("utf-8") for entry in manifest for rel in entry["files"]}
+    patched_manifest = [
+        {**entry, "files": {rel: hashlib.sha256(fake_contents[rel]).hexdigest() for rel in entry["files"]}}
+        for entry in manifest
+    ]
+    patched_path = tmp_path / "models.json"
+    patched_path.write_text(json.dumps(patched_manifest), encoding="utf-8")
+    monkeypatch.setattr(dm, "MANIFEST_PATH", patched_path)
+    monkeypatch.setattr(
+        dm,
+        "asset_integrity",
+        lambda settings: {"verified_weights_and_graphs": sum(
+            1 for entry in patched_manifest for rel in entry["files"]
+            if (settings.asset(rel).read_bytes() == fake_contents[rel])
+        )},
+    )
+
+    def fake_snapshot_download(repo_id, revision, local_dir):
+        for r_id, _, rel_dir in HF_SNAPSHOTS:
+            if r_id == repo_id:
+                for rel, payload in fake_contents.items():
+                    if rel.startswith(rel_dir + "/"):
+                        out = Path(local_dir) / Path(rel).relative_to(rel_dir)
+                        out.parent.mkdir(parents=True, exist_ok=True)
+                        out.write_bytes(payload)
+
+    def fake_hf_hub_download(repo_id, filename, revision, local_dir):
+        out = Path(local_dir) / filename
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(fake_contents.get(f"tts/{filename}", b"{}"))
+        return str(out)
+
+    def fake_urlretrieve(url, dest):
+        fname = url.rsplit("/", 1)[-1]
+        for rel_name, rel_dest in RELEASE_FILES:
+            if rel_name == fname:
+                Path(dest).write_bytes(fake_contents[rel_dest])
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_hf_hub_download)
+    monkeypatch.setattr(urllib.request, "urlretrieve", fake_urlretrieve)
+
+    settings = Settings(models=models_root, data=tmp_path / "data")
+    result = provision_models(settings)
+    assert result["verified_weights_and_graphs"] == len(fake_contents)
+    assert (models_root / "tts" / PIPER_FILES[1]).is_file()
+    assert not (models_root / ".hf_cache").exists()
+
+
+def test_complete_setup_batch_script_structure():
+    bat = Path(__file__).resolve().parents[1] / "Complete Setup.bat"
+    text = bat.read_text(encoding="utf-8")
+    assert "Setup SecVerse.bat" in text
+    assert "scripts.download_models" in text
+    assert "Run Diagnostics.bat" in text
+    assert "Run SecVerse.bat" in text
+    assert len(_manifest_hashes()) == 11
