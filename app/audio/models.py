@@ -8,6 +8,8 @@ import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
+from time import monotonic
 
 import numpy as np
 
@@ -38,6 +40,12 @@ def configure_cuda_dlls() -> None:
     if directories:
         # CTranslate2 loads several CUDA DLLs by name at inference time.
         os.environ["PATH"] = os.pathsep.join([*(str(p) for p in sorted(directories)), os.environ.get("PATH", "")])
+
+
+@dataclass(frozen=True)
+class Playback:
+    output_tick: float | None
+    completed: bool
 
 
 @dataclass(frozen=True)
@@ -129,6 +137,50 @@ class Piper:
         import winsound
 
         winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+
+    def play_interruptible(self, text: str, cancel: Event, *, device: int | None = None,
+                           on_level=None) -> Playback:
+        import sounddevice as sd
+
+        with wave.open(io.BytesIO(self.reply_wave_bytes(text)), "rb") as wav:
+            rate, pcm = wav.getframerate(), wav.readframes(wav.getnframes())
+        first_tick = None
+        last_level = 0.0
+        position = 0
+        finished = Event()
+
+        def render(output, frames, timing, status):
+            nonlocal position, first_tick, last_level
+            count = frames * 2
+            piece = b"" if cancel.is_set() else pcm[position:position + count]
+            output[:] = piece.ljust(count, b"\0")
+            position += len(piece)
+            if piece and first_tick is None:
+                first_tick = monotonic() + max(0.0, timing.outputBufferDacTime - timing.currentTime)
+            if piece and on_level and timing.currentTime - last_level >= .035:
+                samples = np.frombuffer(piece, dtype="<i2").astype(np.float32)
+                on_level(min(100, round(np.sqrt(np.mean(samples * samples)) / 100)))
+                last_level = timing.currentTime
+            if cancel.is_set():
+                raise sd.CallbackAbort
+            if position == len(pcm):
+                raise sd.CallbackStop
+
+        extra = None
+        if device is not None:
+            host = sd.query_devices(device, "output")["hostapi"]
+            if "WASAPI" in sd.query_hostapis(host)["name"]:
+                extra = sd.WasapiSettings(auto_convert=True)
+        with sd.RawOutputStream(samplerate=rate, channels=1, dtype="int16", blocksize=round(rate * .02),
+                                device=device, extra_settings=extra, callback=render,
+                                finished_callback=finished.set) as stream:
+            while not finished.wait(.05):
+                if cancel.is_set():
+                    stream.abort()
+                    break
+                if not stream.active:
+                    break
+        return Playback(first_tick, position == len(pcm) and not cancel.is_set())
 
     def reply_wave_bytes(self, text: str) -> bytes:
         from app.audio.readback import speech_form

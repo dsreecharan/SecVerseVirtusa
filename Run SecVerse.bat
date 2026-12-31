@@ -25,7 +25,13 @@ if "%~1"=="" (
 goto result
 
 :source
+if /i "%~1"=="--handover-demo" goto handover
+if /i "%~1"=="--handover-local" goto handover
 ".venv\Scripts\python.exe" -m app.main %*
+goto result
+
+:handover
+".venv\Scripts\python.exe" -m scripts.handover_demo %*
 
 :result
 set "SECVERSE_LAUNCH_CODE=%ERRORLEVEL%"

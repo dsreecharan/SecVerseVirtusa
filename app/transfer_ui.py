@@ -1,0 +1,261 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFormLayout, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+)
+
+from app.handover_transfer import FACILITIES, Outbox, RelayClient, local_hospital_tokens
+from app.storage import Store
+from app.ui_components import card, label
+
+
+class TransferPanel(QWidget):
+    STATES = {
+        "queued": "Queued on this workstation",
+        "awaiting_request": "Waiting for the hospital to request the handover",
+        "consent_requested": "Waiting for simulated consent approval",
+        "available": "Available to the assigned hospital",
+        "retrieved": "Retrieved by the hospital · awaiting acknowledgment",
+        "accepted": "Acknowledged by the hospital",
+        "needs_review": "Queue the updated reviewed handover",
+    }
+
+    def __init__(self, parent, data: Path, configuration: tuple[str, str]):
+        super().__init__(parent)
+        self.data = data
+        self.client = RelayClient(*configuration)
+        self.inbox_url = QUrl(self.client.url + "/")
+        self.hospital_tokens = local_hospital_tokens(configuration)
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="handover")
+        self.future = None
+        self.rows = {}
+        self.preferred = None
+        self.confirming = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        transfer, transfer_layout = card()
+        transfer_layout.addWidget(label("Transfer a reviewed handover", "Section"))
+        fields = QFormLayout()
+        fields.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.encounter = QComboBox()
+        self.encounter.setAccessibleName("Closed synthetic encounter")
+        self.encounter.currentIndexChanged.connect(self.select_record)
+        fields.addRow("Encounter", self.encounter)
+        self.facility = QComboBox()
+        self.facility.setAccessibleName("Destination hospital")
+        self.facility.setPlaceholderText("Choose the receiving hospital")
+        for code, (name, mode) in FACILITIES.items():
+            self.facility.addItem(f"{name} · {mode.upper()}", code)
+        self.facility.setCurrentIndex(-1)
+        fields.addRow("Destination", self.facility)
+        transfer_layout.addLayout(fields)
+        controls = QHBoxLayout()
+        self.queue = self.button("Queue transfer", self.queue_transfer)
+        self.queue.setObjectName("Primary")
+        self.approve = self.button("Approve simulated consent", self.approve_request)
+        self.sync = self.button("Sync now", self.start)
+        for button in (self.queue, self.approve, self.sync):
+            controls.addWidget(button)
+        controls.addStretch()
+        transfer_layout.addLayout(controls)
+        layout.addWidget(transfer)
+
+        progress, progress_layout = card()
+        progress_layout.addWidget(label("Transfer status", "Section"))
+        self.assignment = label("", "Caption")
+        progress_layout.addWidget(self.assignment)
+        self.status = label("Loading saved encounters…")
+        progress_layout.addWidget(self.status)
+        self.feedback = label("", "Warning")
+        self.feedback.hide()
+        progress_layout.addWidget(self.feedback)
+        layout.addWidget(progress)
+        layout.addWidget(self.build_inbox())
+        layout.addStretch()
+        self.facility.currentIndexChanged.connect(self.render)
+
+        self.poller = QTimer(self)
+        self.poller.timeout.connect(self.finish_job)
+        self.retry = QTimer(self)
+        self.retry.timeout.connect(self.start)
+        self.retry.start(5000)
+        self.render()
+
+    @staticmethod
+    def button(text, callback):
+        button = QPushButton(text)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(callback)
+        return button
+
+    def build_inbox(self):
+        inbox, layout = card()
+        heading = QHBoxLayout()
+        heading.addWidget(label("Hospital inbox", "Section"), 1)
+        self.open_inbox_button = self.button("Open hospital inbox", self.open_inbox)
+        heading.addWidget(self.open_inbox_button)
+        layout.addLayout(heading)
+        if self.hospital_tokens:
+            layout.addWidget(label("Paste the hospital’s token in the inbox. Sign out before switching hospitals.",
+                                   "Caption"))
+        else:
+            layout.addWidget(label("Sign in with the access token issued for the receiving hospital.", "Caption"))
+        self.copy_token_buttons = {}
+        for facility, (name, mode) in FACILITIES.items():
+            if facility not in self.hospital_tokens:
+                continue
+            row = QHBoxLayout()
+            row.addWidget(label(f"{name} · {mode.upper()}"), 1)
+            button = self.button(f"Copy {name.removeprefix('Demo ')} token",
+                                 lambda _checked=False, facility=facility: self.copy_token(facility))
+            self.copy_token_buttons[facility] = button
+            row.addWidget(button)
+            layout.addLayout(row)
+        self.inbox_feedback = label("", "Caption")
+        self.inbox_feedback.hide()
+        layout.addWidget(self.inbox_feedback)
+        return inbox
+
+    def open_inbox(self):
+        if not QDesktopServices.openUrl(self.inbox_url):
+            self.inbox_feedback.setText(f"Open {self.inbox_url.toDisplayString()} in your browser.")
+            self.inbox_feedback.show()
+
+    def copy_token(self, facility: str):
+        QApplication.clipboard().setText(self.hospital_tokens[facility])
+        self.inbox_feedback.setText(f"{FACILITIES[facility][0]} token copied.")
+        self.inbox_feedback.show()
+
+    def focus_encounter(self, encounter: str | None):
+        self.preferred = encounter
+        self.start()
+
+    def start(self, _checked=False, *, operation=None):
+        if self.future is not None or self.confirming:
+            return
+        if operation:
+            self.show_feedback("")
+        self.future = self.executor.submit(self.run_job, operation)
+        self.poller.start(100)
+        self.render()
+
+    def run_job(self, operation):
+        outbox = Outbox(self.data)
+        error = ""
+        if operation:
+            action, encounter, value = operation
+            try:
+                if action == "queue":
+                    outbox.queue(encounter, value)
+                else:
+                    outbox.approve(self.client, encounter, value)
+            except (KeyError, ValueError, OSError, RuntimeError) as problem:
+                error = str(problem)
+        outbox.sync(self.client)
+        records = [record for record in Store(self.data).records()
+                   if record["status"] == "closed" and record["patient"].get("synthetic")]
+        return records, outbox.rows(), error
+
+    def finish_job(self):
+        if not self.future.done():
+            return
+        self.poller.stop()
+        future, self.future = self.future, None
+        try:
+            records, rows, error = future.result()
+        except Exception as problem:
+            self.show_feedback(f"Transfer workspace unavailable. {problem}")
+            self.render()
+            return
+        self.rows = {row["encounter"]: row for row in rows}
+        previous = self.encounter.currentData()
+        preferred = self.preferred or previous
+        self.preferred = None
+        choices = [(f"{record['patient']['id']}  ·  {record['id'][:8]}", record["id"]) for record in records]
+        current = [(self.encounter.itemText(i), self.encounter.itemData(i)) for i in range(self.encounter.count())]
+        if current != choices:
+            self.encounter.blockSignals(True)
+            self.encounter.clear()
+            for title, encounter in choices:
+                self.encounter.addItem(title, encounter)
+            self.encounter.blockSignals(False)
+        index = max(0, self.encounter.findData(preferred))
+        if self.encounter.currentIndex() != index:
+            self.encounter.setCurrentIndex(index)
+        elif self.encounter.currentData() != previous:
+            self.select_record()
+        if error:
+            self.show_feedback(error)
+        self.render()
+
+    def select_record(self):
+        self.facility.setCurrentIndex(-1)
+        self.show_feedback("")
+        self.render()
+
+    def show_feedback(self, message: str):
+        self.feedback.setText(message)
+        self.feedback.setVisible(bool(message))
+
+    def render(self):
+        encounter = self.encounter.currentData()
+        row = self.rows.get(encounter)
+        idle = self.future is None
+        if row:
+            with QSignalBlocker(self.facility):
+                self.facility.setCurrentIndex(self.facility.findData(row["facility"]))
+        self.facility.setEnabled(idle and bool(encounter) and row is None)
+        self.queue.setEnabled(idle and bool(encounter) and bool(self.facility.currentData()))
+        self.sync.setEnabled(idle)
+        self.queue.setText("Queue update" if row else "Queue transfer")
+        needs_consent = bool(row and row["state"] == "consent_requested")
+        self.approve.setVisible(needs_consent)
+        self.approve.setEnabled(idle and needs_consent)
+        self.assignment.setVisible(bool(row))
+        if row:
+            self.assignment.setText(f"{FACILITIES[row['facility']][0]}  ·  Handover version {row['version']}")
+            details = f"\n{row['message']}" if row["message"] else ""
+            self.status.setText(self.STATES[row["state"]] + details)
+        elif encounter:
+            self.status.setText("Ready to queue once all entries are reviewed.")
+        elif idle:
+            self.status.setText("Close and review a synthetic encounter to transfer its handover.")
+
+    def queue_transfer(self):
+        encounter, facility = self.encounter.currentData(), self.facility.currentData()
+        if not encounter or facility not in FACILITIES or self.future is not None:
+            return
+        row = self.rows.get(encounter)
+        title = "Queue reviewed handover"
+        detail = f"Share the reviewed synthetic handover for {self.encounter.currentText()} with {FACILITIES[facility][0]}?"
+        if row:
+            title = "Queue reviewed update"
+        else:
+            detail += "\n\nThis encounter will use the same receiving hospital for future updates."
+        if self.confirm(title, detail):
+            self.start(operation=("queue", encounter, facility))
+
+    def approve_request(self):
+        encounter = self.encounter.currentData()
+        row = self.rows.get(encounter)
+        if row and self.confirm("Approve simulated consent",
+                                f"Release this synthetic FHIR document to {FACILITIES[row['facility']][0]}?"):
+            self.start(operation=("approve", encounter, row["version"]))
+
+    def confirm(self, title: str, detail: str) -> bool:
+        self.confirming = True
+        try:
+            return QMessageBox.question(self, title, detail) == QMessageBox.StandardButton.Yes
+        finally:
+            self.confirming = False
+
+    def stop(self) -> bool:
+        self.retry.stop()
+        self.poller.stop()
+        self.executor.shutdown(wait=False, cancel_futures=True)
+        return self.future is None or self.future.done()

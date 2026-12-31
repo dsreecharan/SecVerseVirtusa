@@ -9,13 +9,15 @@ from app.storage import Store
 
 def test_screenshot_demo_command_flow_and_ui(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     from app.ui import Window
 
     encounters = Encounters(Store(tmp_path), lambda _: [])
     assert encounters.handle("Please open a fresh patient chart.").text == "New synthetic patient encounter started."
 
-    r1 = encounters.handle("Incident. The patient fell from a bicycle.")
+    r1 = encounters.handle("Incident. The patient fell from a bicycle.",
+                           {"source": "synthetic_audio", "captured_at": "2026-12-23T14:05:00+00:00"})
     assert r1.review_target is not None
     assert encounters.handle("Yes, that's correct.").text == "Entry confirmed."
 
@@ -57,17 +59,18 @@ def test_screenshot_demo_command_flow_and_ui(tmp_path, monkeypatch):
     window = Window(replace(Settings.local(), data=tmp_path), listen=False, start_worker=False)
     try:
         window.update_snapshot(record)
-        times = [window.timeline.item(r, 0).text() for r in range(window.timeline.rowCount())]
-        assert "14:10" in times
+        times = [window.timeline.item(r).data(Qt.ItemDataRole.UserRole)["time"]
+                 for r in range(window.timeline.count())]
+        assert any("14:10" in t for t in times)
         assert any("(narration)" in t for t in times)
-        assert window.evidence_toggle.text() == "Show raw evidence"
+        assert window.raw_button.text() == "Show raw evidence"
         assert window.documented_vitals.rowCount() == 1
         assert "102 beats per minute" in window.documented_vitals.item(0, 2).text()
-        assert window.documented_vitals.item(0, 4).text() == "Confirmed"
+        assert window.documented_vitals.item(0, 3).text() == "Confirmed"
         assert window.start_encounter_btn.text() == "Start new encounter"
         assert window.manual_input is not None
         assert window.timeline_confirm_btn.text() == "Confirm"
-        assert window.timeline_edit_btn.text() == "Edit entry"
+        assert window.edit_button.text() == "Edit entry"
     finally:
         window.close()
 

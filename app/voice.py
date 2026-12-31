@@ -17,6 +17,7 @@ from app.storage import Store, utc_now
 class VoiceService:
     def __init__(self, settings: Settings, progress=lambda _: None):
         self.settings = settings
+        self.progress = progress
         progress("Loading local audio models")
         self.piper = Piper(settings)
         self.wake = WakeWord(settings)
@@ -34,6 +35,7 @@ class VoiceService:
         if audio.truncated:
             raise ValueError("The utterance exceeded the capture limit before speech ended.")
         began = monotonic()
+        self.progress("Transcribing · microphone buffering")
         output = self.whisper.transcribe(audio.pcm)
         transcribed = monotonic()
         prefix = r"[,\s]+".join(map(re.escape, self.settings.wake_phrase.split()))
@@ -46,11 +48,15 @@ class VoiceService:
         if verification.operation == "closed":
             self.models.clear_cached_transcript()
         finished = monotonic()
-        metrics = {**evidence["asr"], "capture_to_reply_ms": (
+        metrics = {**evidence["asr"], "captured_at": evidence["captured_at"],
+                   "capture_to_reply_ms": (
             round((finished - audio.speech_end_tick) * 1000) if audio.speech_end_tick is not None else None),
                    "route_ms": round((finished - began) * 1000),
                    "clinical_and_store_ms": round((finished - transcribed) * 1000)}
         return verification, metrics
+
+    def close(self) -> None:
+        self.models.clear_cached_transcript()
 
     def export(self, encounter_id: str | None = None) -> Export:
         target = encounter_id or self.encounters.last_id
@@ -60,8 +66,9 @@ class VoiceService:
 
     def report_path(self, encounter_id: str) -> Path | None:
         audit = self.store.audit(encounter_id)
-        last = next((item for item in reversed(audit) if item["action"] == "report_exported"), None)
-        if last:
+        last = next((item for item in reversed(audit)
+                     if item["action"] in {"report_exported", "entry_manually_edited", "entry_manually_deleted"}), None)
+        if last and last["action"] == "report_exported":
             path = self.settings.data / "exports" / last["details"]["report_id"] / "handover.pdf"
             if not path.parent.is_dir():
                 return None

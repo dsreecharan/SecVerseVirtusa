@@ -107,22 +107,77 @@ def test_standalone_http_relay_round_trip(tmp_path):
 
 def test_hospital_exchange_ui_workflow(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    import requests as http_requests
     from PySide6.QtWidgets import QApplication
-    from app.ui import PAGES, Window
+    from app.handover_transfer import LOCAL_RELAY_CREDENTIALS
+    from app.transfer_relay import RelayServer, RelayStore
+    from app.ui import HOSPITAL_EXCHANGE_PAGE, PAGES, Window
+    from scripts.handover_demo import CREDENTIALS_FILE, credentials
 
-    app = QApplication.instance() or QApplication([])
-    assert app
-    assert "Hospital exchange" in PAGES
-    window = Window(replace(Settings.local(), data=tmp_path), listen=False, start_worker=False)
+    auth = credentials(tmp_path)
+    store = RelayStore(tmp_path / "relay.sqlite3", bytes.fromhex(auth["key"]))
+    server = RelayServer(0, store, auth["sender"], auth["hospitals"])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
-        window.create_demo_exchange_encounters()
-        assert window.exch_encounter.count() == 2
-        window.queue_exchange_handover()
-        assert window.exch_table.rowCount() == 1
-        window.exchange_request_pull()
-        window.exchange_approve_consent()
-        window.exchange_retrieve_and_ack()
-        assert window.exch_table.item(0, 4).text() == "Acknowledged"
-        assert "Composition" in window.exch_fhir_view.toPlainText()
+        url = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("SECVERSE_RELAY_URL", url)
+        monkeypatch.setenv("SECVERSE_RELAY_TOKEN", auth["sender"])
+        monkeypatch.setenv(LOCAL_RELAY_CREDENTIALS, str(tmp_path / CREDENTIALS_FILE))
+
+        app = QApplication.instance() or QApplication([])
+        assert app
+        assert "Hospital exchange" in PAGES
+        window = Window(replace(Settings.local(), data=tmp_path), listen=False, start_worker=False)
+        try:
+            window._seed_demo_handover_encounters()
+            window.navigate(HOSPITAL_EXCHANGE_PAGE)
+            assert window.transfer_panel is not None
+            monkeypatch.setattr(window.transfer_panel, "confirm", lambda *_: True)
+            for _ in range(40):
+                app.processEvents()
+                if window.transfer_panel.encounter.count() >= 1 and window.transfer_panel.future is None:
+                    break
+                threading.Event().wait(0.05)
+            assert window.transfer_panel.encounter.count() >= 1
+            encounter_id = window.transfer_panel.encounter.currentData()
+            window.transfer_panel.facility.setCurrentIndex(0)
+            window.transfer_panel.queue_transfer()
+            for _ in range(40):
+                app.processEvents()
+                if window.transfer_panel.rows.get(encounter_id, {}).get("state") == "awaiting_request":
+                    break
+                threading.Event().wait(0.05)
+            assert window.transfer_panel.rows[encounter_id]["state"] == "awaiting_request"
+
+            hdrs = {"Authorization": f"Bearer {auth['hospitals']['demo-fhir']}"}
+            with http_requests.Session() as session:
+                session.trust_env = False
+                req = session.post(f"{url}/api/inbox/{encounter_id}/request", json={"version": 1}, headers=hdrs, timeout=5)
+                assert req.status_code == 200
+                assert req.json()["state"] == "consent_requested"
+                window.transfer_panel.start()
+                for _ in range(40):
+                    app.processEvents()
+                    if (window.transfer_panel.rows.get(encounter_id, {}).get("state") == "consent_requested"
+                            and window.transfer_panel.future is None):
+                        break
+                    threading.Event().wait(0.05)
+                window.transfer_panel.approve_request()
+                for _ in range(40):
+                    app.processEvents()
+                    if window.transfer_panel.rows.get(encounter_id, {}).get("state") == "available":
+                        break
+                    threading.Event().wait(0.05)
+                assert window.transfer_panel.rows[encounter_id]["state"] == "available"
+                fhir_resp = session.post(f"{url}/api/inbox/{encounter_id}/fhir", json={"version": 1}, headers=hdrs, timeout=5)
+                assert fhir_resp.status_code == 200
+                assert fhir_resp.json()["entry"][0]["resource"]["resourceType"] == "Composition"
+                imp = session.post(f"{url}/api/inbox/{encounter_id}/import", json={"version": 1}, headers=hdrs, timeout=5)
+                assert imp.status_code == 200
+                assert imp.json()["state"] == "accepted"
+        finally:
+            window.close()
     finally:
-        window.close()
+        server.shutdown()
+        thread.join()

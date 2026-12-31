@@ -64,6 +64,7 @@ pypdfium2==4.30.0
 pyreadline3==3.5.6
 PySide6_Essentials==6.10.1
 pytest==8.4.2
+pywebrtc-audio==0.2.0
 pywin32-ctypes==0.2.3
 PyYAML==6.0.4
 regex==2026.12.6

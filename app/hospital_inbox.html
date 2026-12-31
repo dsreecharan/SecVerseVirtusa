@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hospital inbox · SecVerse Edge</title>
+  <link rel="stylesheet" href="/inbox.css">
+  <script src="/inbox.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">SecVerse Edge</p>
+      <h1>Hospital inbox</h1>
+      <p>Synthetic handover exchange</p>
+    </header>
+    <form id="signin">
+      <label for="token">Hospital access token</label>
+      <div class="controls">
+        <input id="token" type="password" autocomplete="off" required>
+        <button>Open inbox</button>
+      </div>
+    </form>
+    <section id="inbox" hidden aria-labelledby="hospital">
+      <div class="controls">
+        <h2 id="hospital"></h2>
+        <button id="refresh" type="button">Refresh</button>
+        <button id="signout" type="button">Sign out</button>
+      </div>
+      <div id="transfers"></div>
+      <section id="chart-section" hidden aria-labelledby="chart-heading">
+        <h2 id="chart-heading">Imported demo charts</h2>
+        <ul id="charts"></ul>
+      </section>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>
