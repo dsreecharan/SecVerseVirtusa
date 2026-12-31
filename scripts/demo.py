@@ -11,7 +11,7 @@ from time import monotonic, perf_counter, sleep
 import numpy as np
 
 from app.audio.capture import Frame, Segmenter, Utterance
-from app.audio.models import RATE, extract_wake_command
+from app.audio.models import RATE, extract_wake_command, uses_native_wake_model
 from app.diagnostics import block_python_network
 from app.settings import Settings
 from app.simulator import measurements
@@ -82,7 +82,7 @@ def run(directory: Path) -> Path:
     started = perf_counter()
     wake = np.concatenate((np.zeros(RATE, dtype=np.int16), service.piper.sample(settings.wake_phrase),
                            np.zeros(RATE, dtype=np.int16)))
-    if settings.wake_phrase.casefold() == "hey jarvis":
+    if uses_native_wake_model(settings):
         score = max(service.wake.score(wake[i:i + 1280]) for i in range(0, wake.size - 1279, 1280))
         if score < settings.wake_threshold:
             raise RuntimeError("openWakeWord did not detect the synthetic activation phrase")

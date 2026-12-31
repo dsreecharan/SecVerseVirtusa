@@ -12,7 +12,7 @@ import sounddevice as sd
 from PySide6.QtCore import QThread, Signal
 
 from app.audio.capture import Capture, Segmenter, Utterance
-from app.audio.models import RATE, extract_wake_command
+from app.audio.models import RATE, extract_wake_command, uses_native_wake_model
 from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import machine
 from app.encounters import ReviewTarget
@@ -346,7 +346,9 @@ class Worker(QThread):
                     if self.capture.frames.empty():
                         return
                     continue
-            if self.settings.wake_phrase.casefold() == "hey jarvis":
+            if uses_native_wake_model(self.settings):
+                if self.microphone_processing:
+                    frame = self.microphone_processing.process(frame)
                 if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
                     self.arm()
                     self.wake_detected.emit()

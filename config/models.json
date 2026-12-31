@@ -65,5 +65,13 @@
       "wakeword/hey_jarvis_v0.1.onnx": "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb",
       "wakeword/melspectrogram.onnx": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f"
     }
+  },
+  {
+    "source": "SecVerse / hey_secverse_v0.1 (synthetic multi-speaker Piper + SAPI)",
+    "revision": "v0.1",
+    "license": "Project local model",
+    "files": {
+      "wakeword/hey_secverse_v0.1.onnx": "3b13102273349b535587a4f01d6e40148dadd76e9be2bac21f7c5f85473326a0"
+    }
   }
 ]

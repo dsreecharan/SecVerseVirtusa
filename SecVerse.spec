@@ -11,6 +11,7 @@ metadata = ['torch', 'transformers', 'spacy', 'spacy-transformers', 'thinc', 'to
             'onnxruntime', 'ctranslate2', 'pypdfium2', 'sounddevice', 'pydantic']
 data = [('config/models.json', 'config'), ('config/rxnorm-ingredients.txt', 'config'),
         ('assets/ui/lucide', 'assets/ui/lucide'),
+        ('assets/wakeword', 'assets/wakeword'),
         ('app/hospital_inbox.html', 'app'), ('app/hospital_inbox.css', 'app'), ('app/hospital_inbox.js', 'app')]
 for module in ('piper_tts', 'pypdfium2_raw', 'spacy', 'spacy_transformers'):
     data += collect_data_files(module)

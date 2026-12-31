@@ -8,7 +8,7 @@ from time import perf_counter
 
 import numpy as np
 
-from app.audio.models import RATE, extract_wake_command
+from app.audio.models import RATE, extract_wake_command, uses_native_wake_model
 from app.diagnostics import block_python_network
 from app.settings import Settings
 from app.simulator import measurements
@@ -68,7 +68,7 @@ def run(directory: Path, *, release: bool = False, audio_directory: Path | None 
     folder.mkdir(parents=True, exist_ok=True)
     voice = np.concatenate((np.zeros(RATE, dtype=np.int16), service.piper.sample(settings.wake_phrase),
                             np.zeros(RATE, dtype=np.int16)))
-    if settings.wake_phrase.casefold() == "hey jarvis":
+    if uses_native_wake_model(settings):
         wake_score = max(service.wake.score(voice[pos:pos + 1280]) for pos in range(0, len(voice) - 1279, 1280))
         if wake_score < settings.wake_threshold:
             raise RuntimeError("The local wake-word model did not detect the demonstration phrase.")

@@ -39,6 +39,18 @@ _WAKE_FUZZY_BLACKLIST = frozenset({
 _WAKE_GREETINGS = frozenset({"hey", "hi", "ok", "okay", "yo", "a", "the", "uh"})
 
 
+_NATIVE_WAKE_MODELS = {
+    "hey_secverse_v0.1.onnx": "hey secverse",
+    "hey_jarvis_v0.1.onnx": "hey jarvis",
+}
+
+
+def uses_native_wake_model(settings: Settings) -> bool:
+    """Return True when the configured ONNX wakeword model natively matches wake_phrase."""
+    phrase = " ".join((settings.wake_phrase or "").casefold().split())
+    return _NATIVE_WAKE_MODELS.get(Path(settings.wake_model).name) == phrase
+
+
 def extract_wake_command(text: str, wake_phrase: str) -> tuple[bool, str]:
     """Check whether transcript starts with (or clearly speaks) the configured wake phrase."""
     cleaned = (text or "").strip()
@@ -267,8 +279,18 @@ class WakeWord:
         from openwakeword.model import Model
 
         self.threshold = settings.wake_threshold
+        try:
+            model_path = settings.asset(f"wakeword/{settings.wake_model}")
+        except FileNotFoundError:
+            if Path(settings.wake_model).name != "hey_secverse_v0.1.onnx":
+                raise
+            base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+            bundled = (base / "assets" / "wakeword" / "hey_secverse_v0.1.onnx").resolve()
+            if not bundled.is_file():
+                raise
+            model_path = bundled
         self.model = Model(
-            wakeword_models=[str(settings.asset(f"wakeword/{settings.wake_model}"))],
+            wakeword_models=[str(model_path)],
             inference_framework="onnx", ncpu=1,
             melspec_model_path=str(settings.asset("wakeword/melspectrogram.onnx")),
             embedding_model_path=str(settings.asset("wakeword/embedding_model.onnx")),

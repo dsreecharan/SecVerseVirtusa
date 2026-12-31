@@ -9,7 +9,7 @@ from time import perf_counter
 import numpy as np
 
 from app.audio.capture import CHUNK, Frame, Segmenter
-from app.audio.models import RATE, extract_wake_command
+from app.audio.models import RATE, extract_wake_command, uses_native_wake_model
 from app.reporting import verify_export
 from app.settings import Settings
 from app.storage import Store, utc_now
@@ -23,7 +23,7 @@ def encounter_self_test(settings: Settings) -> dict:
         startup = perf_counter() - began
         wake_sample = np.concatenate((np.zeros(RATE, dtype=np.int16), service.piper.sample(settings.wake_phrase),
                                       np.zeros(RATE, dtype=np.int16)))
-        if settings.wake_phrase.casefold() == "hey jarvis":
+        if uses_native_wake_model(settings):
             wake = max(service.wake.score(wake_sample[index:index + CHUNK])
                        for index in range(0, len(wake_sample) - CHUNK + 1, CHUNK))
         else:

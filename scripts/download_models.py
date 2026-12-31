@@ -36,6 +36,10 @@ RELEASE_FILES = (
     ("melspectrogram.onnx", "wakeword/melspectrogram.onnx"),
     ("silero_vad.onnx", "vad/silero_vad.onnx"),
 )
+BUNDLED_ROOT = Path(__file__).resolve().parents[1] / "assets"
+BUNDLED_FILES = (
+    ("wakeword/hey_secverse_v0.1.onnx", "wakeword/hey_secverse_v0.1.onnx"),
+)
 
 
 def _safe_destination(root: Path, relative: str) -> Path:
@@ -138,6 +142,21 @@ def _download_release_onnx(models_root: Path, expected_hashes: dict[str, str]) -
         _retry(fetch, filename)
 
 
+def _install_bundled_files(models_root: Path, expected_hashes: dict[str, str]) -> None:
+    for rel_src, rel_dest in BUNDLED_FILES:
+        dest = _safe_destination(models_root, rel_dest)
+        expected = expected_hashes.get(rel_dest)
+        if expected and _file_matches_sha256(dest, expected):
+            print(f"[skip] {rel_dest} already verified", flush=True)
+            continue
+        source = (BUNDLED_ROOT / rel_src).resolve()
+        if not source.is_relative_to(BUNDLED_ROOT.resolve()) or not source.is_file():
+            raise FileNotFoundError(f"Missing bundled asset: {rel_src}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dest)
+        print(f"[install] bundled {rel_src} -> {rel_dest}", flush=True)
+
+
 def provision_models(settings: Settings) -> dict:
     """Download any missing/corrupt SecVerse models and verify SHA-256 checksums."""
     models_root = settings.models.resolve()
@@ -150,6 +169,7 @@ def provision_models(settings: Settings) -> dict:
         _download_hf_snapshots(models_root, expected_hashes)
         _download_piper(models_root, expected_hashes)
         _download_release_onnx(models_root, expected_hashes)
+        _install_bundled_files(models_root, expected_hashes)
     finally:
         if prior_hf_home is None:
             os.environ.pop("HF_HOME", None)

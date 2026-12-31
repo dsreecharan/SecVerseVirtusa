@@ -126,3 +126,36 @@ def test_windows_audio_devices_filters_non_wasapi_and_virtual_extras(monkeypatch
     inputs, outputs = windows_audio_devices()
     assert inputs == [{"index": 3, "name": "Headset (OnePlus Nord Buds 3r)", "api": "Windows WASAPI", "default": True}]
     assert outputs == [{"index": 4, "name": "Headphones (OnePlus Nord Buds 3r)", "api": "Windows WASAPI", "default": True}]
+
+
+def test_hey_secverse_wakeword_model_multi_pitch_and_negatives():
+    import numpy as np
+    from scipy.signal import resample_poly
+    from app.audio.models import RATE, Piper, WakeWord, uses_native_wake_model
+
+    settings = Settings.local()
+    assert settings.wake_model == "hey_secverse_v0.1.onnx"
+    assert uses_native_wake_model(settings)
+    if not (settings.models / "wakeword" / "hey_secverse_v0.1.onnx").is_file():
+        pytest.skip("Local wakeword ONNX assets not provisioned in this environment")
+
+    piper = Piper(settings)
+    wake = WakeWord(settings)
+    pad = np.zeros(RATE, dtype=np.int16)
+
+    def peak_for(pcm: np.ndarray) -> float:
+        wake.reset()
+        clip = np.concatenate((pad, pcm, pad))
+        return max(wake.score(clip[i:i + 1280]) for i in range(0, len(clip) - 1279, 1280))
+
+    base = piper.sample("Hey SecVerse")
+    assert peak_for(base) >= 0.85
+    # Male low-pitch simulation (-2.5 semitones) and female high-pitch simulation (+2.5 semitones)
+    male_low = np.clip(resample_poly(base.astype(np.float32), 115, 100), -32768, 32767).astype(np.int16)
+    female_high = np.clip(resample_poly(base.astype(np.float32), 86, 100), -32768, 32767).astype(np.int16)
+    assert peak_for(male_low) >= 0.85
+    assert peak_for(female_high) >= 0.85
+    # Hard clinical negatives and silence must stay well below wake threshold
+    assert peak_for(piper.sample("The patient reports severe chest pain.")) < 0.2
+    assert peak_for(piper.sample("Emergency services notified.")) < 0.2
+    assert peak_for(np.zeros(RATE, dtype=np.int16)) < 0.05

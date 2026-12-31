@@ -72,6 +72,12 @@ def test_provision_models_downloads_missing_and_verifies_hashes(tmp_path, monkey
     monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_hf_hub_download)
     monkeypatch.setattr(urllib.request, "urlretrieve", fake_urlretrieve)
+    bundled_root = tmp_path / "bundled"
+    for rel_src, rel_dest in dm.BUNDLED_FILES:
+        src_file = bundled_root / rel_src
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_bytes(fake_contents[rel_dest])
+    monkeypatch.setattr(dm, "BUNDLED_ROOT", bundled_root)
 
     settings = Settings(models=models_root, data=tmp_path / "data")
     result = provision_models(settings)
@@ -87,4 +93,4 @@ def test_complete_setup_batch_script_structure():
     assert "scripts.download_models" in text
     assert "Run Diagnostics.bat" in text
     assert "Run SecVerse.bat" in text
-    assert len(_manifest_hashes()) == 11
+    assert len(_manifest_hashes()) == 12
