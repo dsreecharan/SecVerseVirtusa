@@ -82,22 +82,24 @@ class Worker(QThread):
             self.segmenter = Segmenter(
                 self.service.vad,
                 self.settings.silence_seconds,
-                onset_frames=4,
-                start_threshold=0.68,
-                sustain_threshold=0.52,
-                min_voiced_frames=8,
-                min_rms=140.0,
-                adaptive_snr=2.0,
+                onset_frames=3,
+                start_threshold=0.60,
+                sustain_threshold=0.45,
+                min_voiced_frames=6,
+                min_rms=60.0,
+                adaptive_snr=1.35,
             )
             self.standby_segmenter = Segmenter(
                 self.service.vad,
-                min(0.45, self.settings.silence_seconds),
-                onset_frames=4,
-                start_threshold=0.70,
-                sustain_threshold=0.52,
-                min_voiced_frames=9,
-                min_rms=150.0,
-                adaptive_snr=2.1,
+                min(0.40, self.settings.silence_seconds),
+                onset_frames=2,
+                start_threshold=0.58,
+                sustain_threshold=0.42,
+                min_voiced_frames=5,
+                min_rms=55.0,
+                adaptive_snr=1.18,
+                max_seconds=3.5,
+                emit_on_limit=True,
             )
             if self.settings.noise_suppression:
                 self.microphone_processing = MicrophoneProcessing()
@@ -353,16 +355,15 @@ class Worker(QThread):
                 if self.microphone_processing:
                     frame = self.microphone_processing.process(frame)
                 standby_utterance = self.standby_segmenter.feed(frame)
-                if standby_utterance is not None and not standby_utterance.truncated:
-                    if standby_utterance.pcm.size <= RATE * 5:
-                        transcript = self.service.whisper.transcribe(standby_utterance.pcm)
-                        matched, remainder = extract_wake_command(transcript.text, self.settings.wake_phrase)
-                        if matched:
-                            self.arm()
-                            self.wake_detected.emit()
-                            if remainder:
-                                self.process(standby_utterance, pre_transcribed=(transcript, remainder))
-                            return
+                if standby_utterance is not None:
+                    transcript = self.service.whisper.transcribe(standby_utterance.pcm)
+                    matched, remainder = extract_wake_command(transcript.text, self.settings.wake_phrase)
+                    if matched:
+                        self.arm()
+                        self.wake_detected.emit()
+                        if remainder:
+                            self.process(standby_utterance, pre_transcribed=(transcript, remainder))
+                        return
             if self.capture.frames.empty():
                 return
 

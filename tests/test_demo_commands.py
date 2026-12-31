@@ -82,6 +82,10 @@ def test_whisper_filler_variants_and_manual_edit(tmp_path):
     assert matched and cmd == "please open a fresh patient chart."
     matched_var, cmd_var = extract_wake_command("Hey sec first.", "Hey SecVerse")
     assert matched_var and cmd_var == ""
+    matched_fuzzy, cmd_fuzzy = extract_wake_command("Hey six verse, open a fresh patient chart.", "Hey SecVerse")
+    assert matched_fuzzy and cmd_fuzzy == "open a fresh patient chart."
+    non_wake, _ = extract_wake_command("The patient reports severe chest pain.", "Hey SecVerse")
+    assert not non_wake
 
     encounters = Encounters(Store(tmp_path), lambda _: [])
     assert encounters.handle("Hey SecVerse, please open a fresh patient chart.").text == "New synthetic patient encounter started."

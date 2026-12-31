@@ -9,6 +9,7 @@ import sys
 import time
 import wave
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -26,14 +27,20 @@ CLINICAL_HOTWORDS = (
     "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous."
 )
 SECVERSE_WAKE_PREFIX = re.compile(
-    r"^\s*(?:(?:hey|hi|ok|okay)[,\s]+)?(?:sec[\s-]*verse|secverse|sec[\s-]*first|sick[\s-]*verse|"
-    r"second[\s-]*verse|tech[\s-]*verse|sex[\s-]*verse)\b[\s,.!?]*(.*)$",
+    r"^\s*(?:(?:hey|hi|ok|okay|yo|uh|a)[,\s]+)?(?:sec[\s-]*verse|secverse|sec[\s-]*first|sick[\s-]*verse|"
+    r"second[\s-]*verse|six[\s-]*verse|check[\s-]*verse|safe[\s-]*verse|tech[\s-]*verse|sack[\s-]*verse|"
+    r"set[\s-]*verse|sex[\s-]*verse|sec[\s-]*wars|sec[\s-]*works|sec[\s-]*words|sec[\s-]*worst)\b[\s,.!?]*(.*)$",
     re.I | re.S,
 )
+_WAKE_FUZZY_BLACKLIST = frozenset({
+    "service", "services", "severe", "several", "serious", "reverse", "adverse",
+    "diverse", "worse", "versus", "observe", "observed", "preserve",
+})
+_WAKE_GREETINGS = frozenset({"hey", "hi", "ok", "okay", "yo", "a", "the", "uh"})
 
 
 def extract_wake_command(text: str, wake_phrase: str) -> tuple[bool, str]:
-    """Check whether transcript starts with the configured wake phrase and return (matched, remainder)."""
+    """Check whether transcript starts with (or clearly speaks) the configured wake phrase."""
     cleaned = (text or "").strip()
     if not cleaned:
         return False, ""
@@ -41,6 +48,23 @@ def extract_wake_command(text: str, wake_phrase: str) -> tuple[bool, str]:
         match = SECVERSE_WAKE_PREFIX.match(cleaned)
         if match:
             return True, match.group(1).strip()
+        words = [(m.group(0), m.start(), m.end()) for m in re.finditer(r"[A-Za-z0-9]+", cleaned)]
+        for i, (word, _start, end) in enumerate(words):
+            cand1 = word.lower()
+            prev = words[i - 1][0].lower() if i > 0 else ""
+            has_greeting = prev in _WAKE_GREETINGS
+            if len(cand1) >= 6 and cand1 not in _WAKE_FUZZY_BLACKLIST:
+                if SequenceMatcher(None, "secverse", cand1).ratio() >= 0.75 and (
+                        has_greeting or len(words) <= 3 or i <= 1):
+                    return True, cleaned[end:].lstrip(" ,.!?").strip()
+            if i + 1 < len(words):
+                cand2 = cand1 + words[i + 1][0].lower()
+                if len(cand2) >= 6 and cand2 not in _WAKE_FUZZY_BLACKLIST:
+                    target = "heysecverse" if cand1 in _WAKE_GREETINGS else "secverse"
+                    threshold = 0.76 if target == "heysecverse" else 0.72
+                    if SequenceMatcher(None, target, cand2).ratio() >= threshold and (
+                            has_greeting or len(words) <= 4 or i <= 1):
+                        return True, cleaned[words[i + 1][2]:].lstrip(" ,.!?").strip()
     prefix = r"[,\s]+".join(map(re.escape, wake_phrase.split()))
     match = re.match(r"^\s*" + prefix + r"\b[\s,.!?]*(.*)$", cleaned, flags=re.I | re.S)
     if match:
@@ -135,7 +159,7 @@ class Whisper:
             if not text:
                 continue
             no_speech = float(getattr(segment, "no_speech_prob", 0.0) or 0.0)
-            if no_speech > 0.72 and float(segment.avg_logprob) < -0.95:
+            if no_speech > 0.85 and float(segment.avg_logprob) < -1.10:
                 continue
             kept.append({
                 "start_seconds": float(segment.start),

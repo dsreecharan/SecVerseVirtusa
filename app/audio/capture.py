@@ -148,6 +148,8 @@ class Segmenter:
         min_voiced_frames: int = 3,
         min_rms: float = 0.0,
         adaptive_snr: float = 1.0,
+        max_seconds: float = 20.0,
+        emit_on_limit: bool = False,
     ):
         self.vad = vad
         self.silence_frames = max(1, round(silence_seconds * RATE / vad.frame_size))
@@ -157,6 +159,8 @@ class Segmenter:
         self.min_voiced_frames = max(1, min_voiced_frames)
         self.min_rms = float(min_rms)
         self.adaptive_snr = float(adaptive_snr)
+        self.max_frames = max(1, round(max_seconds * RATE / vad.frame_size))
+        self.emit_on_limit = emit_on_limit
         self.noise_rms = max(20.0, self.min_rms * 0.45) if self.min_rms > 0 else 0.0
         self.reset()
 
@@ -218,11 +222,12 @@ class Segmenter:
                     self.silent += 1
                     if score < self.sustain_threshold:
                         self._update_noise_floor(rms)
-                limit = len(self.parts) >= RATE * 20 // size
+                limit = len(self.parts) >= self.max_frames
                 if self.silent >= self.silence_frames or limit:
                     if self.voiced >= self.min_voiced_frames:
+                        is_truncated = False if self.emit_on_limit else (limit and self.silent < self.silence_frames)
                         result = Utterance(np.concatenate(self.parts), self.captured_at, self.speech_end_tick,
-                                           truncated=limit and self.silent < self.silence_frames)
+                                           truncated=is_truncated)
                     self.reset()
         self.remainder = samples[complete:]
         return result
