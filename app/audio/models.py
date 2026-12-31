@@ -350,8 +350,15 @@ class Silero:
 
         options = ort.SessionOptions()
         options.inter_op_num_threads = options.intra_op_num_threads = 1
+        available = set(ort.get_available_providers())
+        providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if settings.execution_mode == "gpu" and "CUDAExecutionProvider" in available
+            else ["CPUExecutionProvider"]
+        )
         self.model = ort.InferenceSession(str(settings.asset("vad/silero_vad.onnx")),
-                                          sess_options=options, providers=["CPUExecutionProvider"])
+                                          sess_options=options, providers=providers)
+        self.provider = "CUDA" if "CUDAExecutionProvider" in self.model.get_providers() else "CPU"
         if {item.name for item in self.model.get_inputs()} != {"input", "h", "c", "sr"}:
             raise ValueError("Unsupported input signature for the local Silero model")
         if [item.name for item in self.model.get_outputs()] != ["output", "hn", "cn"]:

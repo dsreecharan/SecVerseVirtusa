@@ -424,3 +424,83 @@ def test_voice_standby_command_pauses_session_without_recording(workflow):
     reply = workflow.handle("Go to standby.")
     assert reply.operation == "voice_standby"
     assert not workflow.active()["events"]
+
+
+def test_execution_mode_preferences_and_settings_ui(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from app.settings import load_saved_execution_mode, save_execution_mode
+    from app.ui import Window
+
+    assert load_saved_execution_mode(tmp_path) == "both"
+    save_execution_mode(tmp_path, "cpu")
+    assert load_saved_execution_mode(tmp_path) == "cpu"
+    save_execution_mode(tmp_path, "gpu")
+    assert load_saved_execution_mode(tmp_path) == "gpu"
+
+    app = QApplication.instance() or QApplication([])
+    assert app
+    settings = Settings(tmp_path, tmp_path, execution_mode="both", asr_device="auto")
+    window = Window(settings, listen=False, start_worker=False)
+    try:
+        modes = [window.compute_mode.itemData(i) for i in range(window.compute_mode.count())]
+        assert modes == ["both", "gpu", "cpu"]
+        window.ready({
+            "execution_mode": "both",
+            "whisper": "cuda / int8_float16",
+            "clinical": "4 local models / CPU",
+            "audio": "Piper, openWakeWord and Silero / CPU",
+            "fallback": None,
+            "note": "",
+        })
+        submitted = []
+        window.worker.submit = lambda op, val=None: submitted.append((op, val))
+        cpu_idx = window.compute_mode.findData("cpu")
+        window.compute_mode.setCurrentIndex(cpu_idx)
+        assert submitted[-1] == ("execution_mode", "cpu")
+        assert load_saved_execution_mode(tmp_path) == "cpu"
+        assert "CPU" in window.compute_status.text()
+    finally:
+        window.close()
+
+
+def test_worker_execution_mode_switches_live(workflow, tmp_path):
+    settings = Settings(tmp_path, tmp_path, execution_mode="both", asr_device="auto")
+    worker = Worker(settings, listen=False)
+    worker.current = workflow.active()
+    detector = SimpleNamespace(frame_size=512, reset=lambda: None, score=lambda samples: 0.0)
+    new_vad = SimpleNamespace(frame_size=512, reset=lambda: None, score=lambda samples: 0.0)
+    worker.segmenter = Segmenter(detector, silence_seconds=0.7)
+    worker.standby_segmenter = Segmenter(detector, silence_seconds=0.4)
+    seen = {}
+
+    def fake_set_mode(new_settings, _progress=None):
+        seen["mode"] = new_settings.execution_mode
+        seen["asr"] = new_settings.asr_device
+        worker.service.whisper.device = "cpu" if new_settings.execution_mode == "cpu" else "cuda"
+        worker.service.vad = new_vad
+        return {
+            "execution_mode": new_settings.execution_mode,
+            "whisper": f"{worker.service.whisper.device} / int8",
+            "clinical": "4 local models / CPU",
+            "audio": "Piper, openWakeWord and Silero / CPU",
+            "fallback": None,
+            "note": "",
+        }
+
+    worker.service = SimpleNamespace(
+        whisper=SimpleNamespace(device="cuda"),
+        vad=detector,
+        wake=SimpleNamespace(reset=lambda: None),
+        encounters=workflow,
+        set_execution_mode=fake_set_mode,
+    )
+    readies = []
+    worker.ready.connect(readies.append)
+    worker.submit("execution_mode", "cpu")
+    worker.check_command()
+    assert seen == {"mode": "cpu", "asr": "cpu"}
+    assert worker.settings.execution_mode == "cpu"
+    assert worker.segmenter.vad is new_vad
+    assert not worker._fast_partial_enabled
+    assert readies[-1]["execution_mode"] == "cpu"

@@ -17,7 +17,7 @@ from app.audio.models import RATE, extract_wake_command, uses_native_wake_model
 from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import machine
 from app.encounters import ReviewTarget
-from app.settings import Settings
+from app.settings import Settings, execution_mode_asr_device
 from app.simulator import measurements
 from app.voice import VoiceService
 
@@ -116,10 +116,7 @@ class Worker(QThread):
             )
             if self.settings.noise_suppression:
                 self.microphone_processing = MicrophoneProcessing()
-            self.ready.emit({"whisper": f"{self.service.whisper.device} / {self.service.whisper.compute}",
-                             "fallback": self.service.whisper.fallback_reason,
-                             "clinical": "Warming 4 local NER models in background",
-                             "audio": "Piper, openWakeWord and Silero / CPU"})
+            self.ready.emit(self.service.hardware_summary())
             self.publish()
             self.diagnostics.emit(machine())
             self.state.emit("Wake-word listening" if self.listen else "Microphone off")
@@ -189,6 +186,36 @@ class Worker(QThread):
                     self.arm(reset=False)
             elif operation == "barge_in":
                 self.barge_in_enabled = bool(value)
+            elif operation == "execution_mode":
+                mode = str(value).lower()
+                if mode not in {"both", "gpu", "cpu"} or mode == self.settings.execution_mode:
+                    self.ready.emit(self.service.hardware_summary())
+                    return
+                was_listening = bool(self.listening_until)
+                if self.capture:
+                    self.capture.stop_buffering()
+                self.segmenter.reset()
+                if self.standby_segmenter:
+                    self.standby_segmenter.reset()
+                self._clear_partial()
+                updated = replace(self.settings, execution_mode=mode, asr_device=execution_mode_asr_device(mode))
+                self.settings = updated
+                summary = self.service.set_execution_mode(updated, self.state.emit)
+                self.segmenter.vad = self.service.vad
+                if self.standby_segmenter:
+                    self.standby_segmenter.vad = self.service.vad
+                self._fast_partial_enabled = (self.service.whisper.device == "cuda")
+                if self.capture and self.listen:
+                    self.capture.resume_buffering()
+                self.ready.emit(summary)
+                self.clinical_status.emit(summary["clinical"])
+                self.diagnostics.emit(machine())
+                if not self.listen:
+                    self.state.emit("Microphone off")
+                elif was_listening:
+                    self.arm(reset=False)
+                else:
+                    self.standby()
             elif operation == "diagnostics":
                 report = machine()
                 report["database_integrity"] = self.service.store.integrity()

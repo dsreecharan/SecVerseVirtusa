@@ -15,7 +15,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SecVerse Edge clinical command center")
     parser.add_argument("--no-mic", action="store_true", help="Start without opening a microphone")
     parser.add_argument("--synthetic-audio", action="store_true", help="Enable a Piper-generated audio input field")
-    parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    parser.add_argument("--device", choices=("both", "auto", "gpu", "cuda", "cpu"), default=None)
     parser.add_argument("--compute", choices=("float16", "int8_float16"), default=Settings.local().compute)
     parser.add_argument("--microphone", type=int)
     parser.add_argument("--speaker", type=int)
@@ -40,7 +40,13 @@ def main() -> int:
     if not all(1 <= value <= 1800 for value in (
             args.follow_up_seconds, args.encounter_listen_seconds, args.simulator_interval)):
         parser.error("Listening durations and the simulator interval must be between 1 and 1800 seconds.")
-    settings = replace(Settings.local(), asr_device=args.device, compute=args.compute, microphone=args.microphone,
+    base = Settings.local()
+    mode = base.execution_mode
+    asr_dev = base.asr_device
+    if args.device is not None:
+        mode = {"cpu": "cpu", "gpu": "gpu", "cuda": "gpu"}.get(args.device, "both")
+        asr_dev = {"cpu": "cpu", "gpu": "cuda", "cuda": "cuda"}.get(args.device, "auto")
+    settings = replace(base, execution_mode=mode, asr_device=asr_dev, compute=args.compute, microphone=args.microphone,
                        speaker=args.speaker, noise_suppression=not args.raw_mic, wake_model=args.wake_model,
                        wake_phrase=args.wake_phrase, follow_up_seconds=args.follow_up_seconds,
                        encounter_listen_seconds=args.encounter_listen_seconds,

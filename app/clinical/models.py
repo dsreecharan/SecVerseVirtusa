@@ -38,6 +38,19 @@ class ClinicalModels:
         torch.set_num_threads(4)
         self.pipelines = {}
         self.load_warnings: list[str] = []
+        want_gpu = settings.execution_mode == "gpu"
+        use_cuda = want_gpu and torch.cuda.is_available()
+        self.device = "cuda" if use_cuda else "cpu"
+        self.gpu_note = (
+            "Clinical NER running on CPU (PyTorch CPU runtime installed)"
+            if want_gpu and not use_cuda
+            else ""
+        )
+        pipeline_device = 0 if use_cuda else -1
+        if use_cuda:
+            spacy.prefer_gpu()
+        else:
+            spacy.require_cpu()
         directories = {"medication": "medication-ner", "procedure": "procedure-ner", "vital": "vitals-ner"}
         for kind, directory in directories.items():
             local = settings.asset(f"clinical/{directory}/model.safetensors").parent
@@ -47,7 +60,7 @@ class ClinicalModels:
                     local, local_files_only=True, trust_remote_code=False, use_safetensors=True).eval()
                 tokenizer.model_max_length = min(tokenizer.model_max_length, model.config.max_position_embeddings)
                 runner = pipeline("token-classification", model=model, tokenizer=tokenizer,
-                                  aggregation_strategy="first", device=-1)
+                                  aggregation_strategy="first", device=pipeline_device)
                 self.pipelines[kind] = runner, self._revision(local, "config.json")
             except (MemoryError, OSError, RuntimeError) as error:
                 self.load_warnings.append(f"{directory}: {type(error).__name__}: {error}")

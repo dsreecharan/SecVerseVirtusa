@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import gc
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
@@ -62,9 +63,85 @@ class VoiceService:
         if self.models is None:
             return self._clinical_error or "Deterministic rules only (low-memory fallback)"
         loaded = len(self.models.pipelines) + (1 if self.models.findings is not None else 0)
+        dev = getattr(self.models, "device", "cpu").upper()
         if self.models.load_warnings:
-            return f"{loaded}/4 clinical NER models · rules fallback"
-        return "4 local models / CPU"
+            return f"{loaded}/4 clinical NER models ({dev}) · rules fallback"
+        return f"4 local models / {dev}"
+
+    def hardware_summary(self) -> dict:
+        clinical = (
+            self.wait_clinical(0)
+            if self._clinical_ready.is_set()
+            else "Warming 4 local NER models in background"
+        )
+        vad_provider = getattr(self.vad, "provider", "CPU")
+        audio = (
+            f"Piper, openWakeWord / CPU · Silero / {vad_provider}"
+            if vad_provider != "CPU"
+            else "Piper, openWakeWord and Silero / CPU"
+        )
+        notes = []
+        if self.whisper.fallback_reason:
+            notes.append(f"Whisper: {self.whisper.fallback_reason}")
+        if self.models is not None and getattr(self.models, "gpu_note", ""):
+            notes.append(self.models.gpu_note)
+        return {
+            "execution_mode": self.settings.execution_mode,
+            "whisper": f"{self.whisper.device} / {self.whisper.compute}",
+            "clinical": clinical,
+            "audio": audio,
+            "fallback": self.whisper.fallback_reason,
+            "note": " · ".join(notes),
+        }
+
+    def set_execution_mode(self, new_settings: Settings, progress=None) -> dict:
+        """Reconfigure Whisper, VAD, and Clinical NER between 'both', 'gpu', and 'cpu' modes."""
+        notify = progress or self.progress
+        self.settings = new_settings
+        asr_dev = new_settings.asr_device
+
+        need_whisper_reload = (
+            (asr_dev == "cpu" and self.whisper.device != "cpu")
+            or (asr_dev != "cpu" and self.whisper.device != "cuda")
+        )
+        if need_whisper_reload:
+            notify(f"Loading Whisper on {asr_dev.upper()}…")
+            old_whisper = self.whisper
+            self.whisper = None
+            del old_whisper
+            gc.collect()
+            try:
+                self.whisper = Whisper(new_settings)
+            except (RuntimeError, ValueError, OSError) as error:
+                self.whisper = Whisper(replace(new_settings, asr_device="cpu"))
+                self.whisper.fallback_reason = str(error)
+
+        import onnxruntime as ort
+        import torch
+
+        has_ort_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
+        target_vad_provider = "CUDA" if (new_settings.execution_mode == "gpu" and has_ort_cuda) else "CPU"
+        if getattr(self.vad, "provider", "CPU") != target_vad_provider:
+            self.vad = Silero(new_settings)
+
+        self._clinical_ready.wait(timeout=30.0)
+        if self.models is not None:
+            want_clinical_cuda = new_settings.execution_mode == "gpu" and torch.cuda.is_available()
+            target_clinical_dev = "cuda" if want_clinical_cuda else "cpu"
+            if getattr(self.models, "device", "cpu") != target_clinical_dev:
+                notify(f"Moving clinical NER models to {target_clinical_dev.upper()}…")
+                old_models = self.models
+                self.models = None
+                del old_models
+                gc.collect()
+                self.models = ClinicalModels(new_settings)
+            else:
+                self.models.gpu_note = (
+                    "Clinical NER running on CPU (PyTorch CPU runtime installed)"
+                    if new_settings.execution_mode == "gpu" and not torch.cuda.is_available()
+                    else ""
+                )
+        return self.hardware_summary()
 
     def _extract(self, text: str):
         if parse_intent(text):

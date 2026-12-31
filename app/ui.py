@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from app.encounters import PENDING, describe, utterance_capture_times
 from app.handover_transfer import LOCAL_RELAY_CREDENTIALS, transfer_configuration
 from app.reporting import clinical_clock, timeline_order
-from app.settings import Settings
+from app.settings import Settings, save_execution_mode
 from app.storage import Store
 from app.transfer_relay import RelayServer, RelayStore
 from app.transfer_ui import TransferPanel
@@ -818,6 +818,22 @@ class Window(QMainWindow):
 
     def build_settings(self, listen: bool) -> None:
         layout = self.page(scroll=True)
+        compute, compute_layout = card()
+        compute_layout.addWidget(label("Compute & acceleration", "Section"))
+        self.compute_mode = QComboBox()
+        self.compute_mode.addItem("Both (GPU + CPU — Recommended)", "both")
+        self.compute_mode.addItem("GPU Priority (Maximum Acceleration)", "gpu")
+        self.compute_mode.addItem("CPU Only (Zero VRAM / Battery Saver)", "cpu")
+        mode_index = self.compute_mode.findData(self.settings.execution_mode)
+        if mode_index >= 0:
+            self.compute_mode.setCurrentIndex(mode_index)
+        self.compute_mode.currentIndexChanged.connect(self.change_execution_mode)
+        self.compute_status = label("Initializing hardware execution profile…", "Caption")
+        self.make_settings_grid(compute_layout, (
+            ("Execution mode", self.compute_mode),
+            ("Active split", self.compute_status),
+        ))
+        layout.addWidget(compute)
         audio, audio_layout = card()
         header = QHBoxLayout()
         header.addWidget(label("Audio devices (Windows WASAPI)", "Section"), 1)
@@ -904,6 +920,15 @@ class Window(QMainWindow):
         worker.print_report.connect(self.print_voice)
         worker.history.connect(self.show_history)
 
+    def change_execution_mode(self) -> None:
+        mode = self.compute_mode.currentData()
+        if not mode or not self.models_ready:
+            return
+        save_execution_mode(self.settings.data, mode)
+        self.compute_mode.setEnabled(False)
+        self.compute_status.setText(f"Switching runtime to {mode.upper()} mode…")
+        self.worker.submit("execution_mode", mode)
+
     def ready(self, detail: dict) -> None:
         self.models_ready = True
         self._runtime_detail = dict(detail)
@@ -911,6 +936,18 @@ class Window(QMainWindow):
         self.backends.setText(
             f"Whisper {detail['whisper'].upper()}  ·  {detail['clinical']}  ·  {detail['audio']}"
         )
+        if hasattr(self, "compute_mode"):
+            idx = self.compute_mode.findData(detail.get("execution_mode", self.settings.execution_mode))
+            if idx >= 0 and idx != self.compute_mode.currentIndex():
+                self.compute_mode.blockSignals(True)
+                self.compute_mode.setCurrentIndex(idx)
+                self.compute_mode.blockSignals(False)
+            self.compute_mode.setEnabled(True)
+        if hasattr(self, "compute_status"):
+            summary = f"Whisper {detail['whisper'].upper()}  ·  {detail['clinical']}  ·  {detail['audio']}"
+            if detail.get("note"):
+                summary += f"\n{detail['note']}"
+            self.compute_status.setText(summary)
         self.refresh.setEnabled(True)
         self.refresh_simulator()
         self.refresh_voice()
@@ -926,6 +963,11 @@ class Window(QMainWindow):
             self.backends.setText(
                 f"Whisper {detail['whisper'].upper()}  ·  {detail['clinical']}  ·  {detail['audio']}"
             )
+            if hasattr(self, "compute_status"):
+                summary = f"Whisper {detail['whisper'].upper()}  ·  {detail['clinical']}  ·  {detail['audio']}"
+                if detail.get("note"):
+                    summary += f"\n{detail['note']}"
+                self.compute_status.setText(summary)
 
     def set_voice_state(self, state: str) -> None:
         self.voice_state = state
