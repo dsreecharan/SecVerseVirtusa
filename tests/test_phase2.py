@@ -340,3 +340,87 @@ def test_segmenter_ignores_low_energy_noise_and_brief_disturbances():
     utterance = segmenter.feed(Frame(silence, "fixture", received_tick=4.0))
     assert utterance is not None and not utterance.truncated
     assert not segmenter.started
+
+
+def test_segmenter_adaptive_pause_and_partial_audio():
+    detector = SimpleNamespace(frame_size=512, reset=lambda: None, score=lambda samples: float(bool(samples.any())))
+    segmenter = Segmenter(
+        detector,
+        silence_seconds=0.064,        # 2 frames for short utterances
+        long_silence_seconds=0.16,    # 5 frames once utterance >= 0.16s (5 voiced frames)
+        long_utterance_seconds=0.16,
+    )
+    # Short command (3 voiced frames) ends after 2 silent frames and provides partial buffer beforehand
+    assert segmenter.feed(Frame(np.ones(3 * 512, dtype=np.int16), "fixture")) is None
+    assert segmenter.current_audio() is not None and segmenter.current_audio().size >= 3 * 512
+    short = segmenter.feed(Frame(np.zeros(2 * 512, dtype=np.int16), "fixture"))
+    assert short is not None
+
+    # Long narration (6 voiced frames) tolerates 3 silent frames without prematurely cutting off
+    assert segmenter.feed(Frame(np.ones(6 * 512, dtype=np.int16), "fixture")) is None
+    assert segmenter.feed(Frame(np.zeros(3 * 512, dtype=np.int16), "fixture")) is None
+    assert segmenter.started
+    long_utt = segmenter.feed(Frame(np.zeros(2 * 512, dtype=np.int16), "fixture"))
+    assert long_utt is not None
+
+
+def test_worker_streaming_partial_and_barge_in(workflow, tmp_path, monkeypatch):
+    import app.worker as worker_mod
+
+    settings = Settings(tmp_path, tmp_path, continuous_conversation=True, barge_in=True)
+    worker = Worker(settings, listen=True)
+    worker.current = workflow.active()
+    partials = []
+    wakes = []
+    worker.partial_transcript.connect(partials.append)
+    worker.wake_detected.connect(lambda: wakes.append(True))
+
+    detector = SimpleNamespace(frame_size=512, reset=lambda: None, score=lambda samples: 0.9 if samples.any() else 0.0)
+    worker.segmenter = Segmenter(detector, silence_seconds=0.32, onset_frames=2, min_voiced_frames=2)
+
+    # Verify streaming partial updates emit while speech is active
+    worker._fast_partial_enabled = True
+    worker.service = SimpleNamespace(
+        whisper=SimpleNamespace(transcribe_partial=lambda pcm: "The patient reports"),
+        vad=detector,
+        wake=SimpleNamespace(reset=lambda: None),
+        encounters=workflow,
+        piper=None,
+    )
+    worker.segmenter.feed(Frame(np.full(512 * 18, 800, dtype=np.int16), "fixture"))
+    worker._partial_next_at = 0.0
+    worker._maybe_emit_partial(1.0)
+    assert partials == ["The patient reports"]
+    worker._clear_partial()
+    assert partials == ["The patient reports", ""]
+    worker.segmenter.reset()
+
+    # Verify barge-in cancels TTS playback and feeds interrupted frames into segmenter
+    capture = capture_without_device()
+    capture.frames = Queue(maxsize=16)
+    capture.clear = lambda: None
+    monkeypatch.setattr(worker_mod, "is_headphone_output", lambda _dev: True)
+    worker.capture = capture
+    worker.pending_voice = "This is a long readback response."
+
+    def fake_play(text, cancel, *, device=None, on_level=None, on_tick=None):
+        for _ in range(4):
+            capture._receive(np.full(CHUNK, 900, dtype=np.int16).tobytes(), CHUNK, None,
+                             SimpleNamespace(input_overflow=False))
+            if on_tick:
+                on_tick()
+            if cancel.is_set():
+                return SimpleNamespace(output_tick=None, completed=False)
+        return SimpleNamespace(output_tick=1.0, completed=True)
+
+    worker.service.piper = SimpleNamespace(play_interruptible=fake_play)
+    worker.play_when_idle()
+    assert worker.playback_cancel.is_set()
+    assert wakes
+    assert worker.segmenter.started and worker.segmenter.current_audio() is not None
+
+
+def test_voice_standby_command_pauses_session_without_recording(workflow):
+    reply = workflow.handle("Go to standby.")
+    assert reply.operation == "voice_standby"
+    assert not workflow.active()["events"]

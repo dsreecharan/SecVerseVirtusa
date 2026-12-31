@@ -38,6 +38,23 @@ def windows_audio_devices() -> tuple[list[dict], list[dict]]:
     return inputs, outputs
 
 
+_HEADPHONE_TOKENS = ("headphone", "headset", "earbud", "buds", "airpod", "earphone")
+
+
+def is_headphone_output(device: int | None) -> bool:
+    """Return True when the active Windows audio output appears to be headphones/earbuds."""
+    try:
+        if device is None:
+            wasapi = next((info for info in sd.query_hostapis() if "WASAPI" in info["name"]), None)
+            device = wasapi.get("default_output_device", -1) if wasapi else -1
+            if device is None or device < 0:
+                return False
+        name = str(sd.query_devices(device, "output").get("name", "")).casefold()
+        return any(token in name for token in _HEADPHONE_TOKENS)
+    except (sd.PortAudioError, OSError, ValueError, KeyError, IndexError):
+        return False
+
+
 @dataclass(frozen=True)
 class Frame:
     pcm: np.ndarray
@@ -150,9 +167,17 @@ class Segmenter:
         adaptive_snr: float = 1.0,
         max_seconds: float = 20.0,
         emit_on_limit: bool = False,
+        long_silence_seconds: float | None = None,
+        long_utterance_seconds: float = 1.8,
     ):
         self.vad = vad
         self.silence_frames = max(1, round(silence_seconds * RATE / vad.frame_size))
+        self.long_silence_frames = (
+            max(self.silence_frames, round(long_silence_seconds * RATE / vad.frame_size))
+            if long_silence_seconds is not None
+            else self.silence_frames
+        )
+        self.long_utterance_voiced = max(1, round(long_utterance_seconds * RATE / vad.frame_size))
         self.onset_frames = max(1, onset_frames)
         self.start_threshold = start_threshold
         self.sustain_threshold = sustain_threshold
@@ -184,6 +209,12 @@ class Segmenter:
             return
         ceiling = self.noise_rms * 2.5 + 40.0
         self.noise_rms = 0.95 * self.noise_rms + 0.05 * min(rms, ceiling)
+
+    def current_audio(self) -> np.ndarray | None:
+        """Return contiguous captured audio for in-progress streaming transcription."""
+        if not self.started or not self.parts or self.voiced < 2:
+            return None
+        return np.concatenate(self.parts)
 
     def feed(self, frame: Frame) -> Utterance | None:
         if frame.gap:
@@ -223,9 +254,12 @@ class Segmenter:
                     if score < self.sustain_threshold:
                         self._update_noise_floor(rms)
                 limit = len(self.parts) >= self.max_frames
-                if self.silent >= self.silence_frames or limit:
+                required_silence = (
+                    self.long_silence_frames if self.voiced >= self.long_utterance_voiced else self.silence_frames
+                )
+                if self.silent >= required_silence or limit:
                     if self.voiced >= self.min_voiced_frames:
-                        is_truncated = False if self.emit_on_limit else (limit and self.silent < self.silence_frames)
+                        is_truncated = False if self.emit_on_limit else (limit and self.silent < required_silence)
                         result = Utterance(np.concatenate(self.parts), self.captured_at, self.speech_end_tick,
                                            truncated=is_truncated)
                     self.reset()

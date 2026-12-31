@@ -176,6 +176,7 @@ class Window(QMainWindow):
         self.preview_request = None
         self.preview_image = None
         self.voice_state = "Initializing"
+        self.live_partial_text = ""
         self.clarification = False
         self.models_ready = False
         self.level_widgets = []
@@ -425,11 +426,12 @@ class Window(QMainWindow):
         self.level_widgets.append(wave)
         layout.addLayout(row)
         listen = self.make_button("Listen now", "mic", lambda: self.worker.submit("listen"), primary=True)
+        standby = self.make_button("Standby", "x", lambda: self.worker.submit("standby"))
         stop = self.make_button("Stop reply", "square", self.worker.interrupt_playback)
-        actions = row_layout(listen, stop)
+        actions = row_layout(listen, standby, stop)
         actions.addStretch()
         layout.addLayout(actions)
-        self.voice_panels.append((state, detail, listen, stop))
+        self.voice_panels.append((state, detail, listen, standby, stop))
         return frame
 
     def build_overview(self) -> None:
@@ -582,6 +584,9 @@ class Window(QMainWindow):
         split.setChildrenCollapsible(False)
         transcript, transcript_layout = card()
         transcript_layout.addWidget(label("Live transcription", "Section"))
+        self.live_partial_banner = label("", "Caption")
+        self.live_partial_banner.hide()
+        transcript_layout.addWidget(self.live_partial_banner)
         self.voice_log = readout()
         self.voice_log.setPlaceholderText("Captured speech and typed commands will appear here.")
         self.voice_log.setMaximumBlockCount(160)
@@ -827,9 +832,17 @@ class Window(QMainWindow):
         self.mic_enabled = QCheckBox("Enable wake-word listening")
         self.mic_enabled.setChecked(listen)
         self.mic_enabled.toggled.connect(self.set_microphone)
+        self.continuous_voice = QCheckBox("Continuous hands-free conversation (ChatGPT mode)")
+        self.continuous_voice.setChecked(self.settings.continuous_conversation)
+        self.continuous_voice.toggled.connect(lambda checked: self.worker.submit("continuous_mode", checked))
+        self.barge_in_enabled = QCheckBox("Interrupt AI replies by speaking (barge-in)")
+        self.barge_in_enabled.setChecked(self.settings.barge_in)
+        self.barge_in_enabled.toggled.connect(lambda checked: self.worker.submit("barge_in", checked))
         suppression = "WebRTC noise suppression active" if self.settings.noise_suppression else "Bypassed (--raw-mic)"
         self.make_settings_grid(audio_layout, (("Microphone", self.inputs), ("Speaker", self.outputs),
                                                ("Voice capture", self.mic_enabled),
+                                               ("Conversation", self.continuous_voice),
+                                               ("Barge-in", self.barge_in_enabled),
                                                ("Audio filter", label(suppression)),
                                                ("Wake phrase", label(self.settings.wake_phrase))))
         layout.addWidget(audio)
@@ -849,7 +862,7 @@ class Window(QMainWindow):
         self.make_settings_grid(storage_layout, (("Models", label(str(self.settings.models))),
                                                  ("Encounters", label(str(self.settings.data))),
                                                  ("Audio retention", label("Processed in memory")),
-                                                 ("Voice playback", label("Microphone pauses during replies"))))
+                                                 ("Voice playback", label("Speech barge-in monitors mic during replies"))))
         layout.addWidget(storage)
         layout.addStretch()
 
@@ -872,6 +885,7 @@ class Window(QMainWindow):
         worker.wake_detected.connect(self.show_wake)
         worker.level.connect(self.input_level)
         worker.output_level.connect(self.output_level)
+        worker.partial_transcript.connect(self.set_partial_transcript)
         worker.problem.connect(self.show_problem)
         worker.ready.connect(self.ready)
         worker.clinical_status.connect(self._update_clinical_backend_label)
@@ -933,7 +947,8 @@ class Window(QMainWindow):
         if self.wake_timer.isActive():
             title, detail, mode = "Wake word detected", "Speak when ready", "input"
         elif state.startswith("Speaking"):
-            title, detail, mode, tone = "Speaking", "Microphone paused for playback", "output", "speaking"
+            detail_msg = "Say anything to interrupt" if "interrupt" in state else "Microphone paused for playback"
+            title, detail, mode, tone = "Speaking", detail_msg, "output", "speaking"
         elif state.startswith("Verification"):
             title, detail, mode, tone = "Awaiting confirmation", "Confirm, correct or defer the entry aloud", "input", "attention"
         elif state.startswith(("Transcribing", "Processing")):
@@ -951,18 +966,25 @@ class Window(QMainWindow):
             title, detail, tone = "Encounter completed", "Open Handover to review the report", "positive"
             mode = "input" if state.startswith("Follow-up") else "idle"
         elif state.startswith(("Encounter listening", "Follow-up listening", "Speech detected")):
-            title, detail, mode = "Listening", "Speak naturally" if state != "Speech detected" else "Speech detected", "input"
+            detail_msg = (
+                f"Hearing: “{self.live_partial_text[-68:]}”"
+                if self.live_partial_text
+                else ("Speak naturally" if state != "Speech detected" else "Listening to speech...")
+            )
+            title, detail, mode = "Listening", detail_msg, "input"
         elif state == "Microphone off":
             title, detail, tone = "Microphone off", "Type commands below or enable mic in Settings", "muted"
         elif state.startswith("Paused"):
             title, detail, tone = "Documentation paused", f"Say “{self.settings.wake_phrase}” to resume", "attention"
         else:
             title, detail = "Standby", f"Say “{self.settings.wake_phrase}” to begin"
-        for title_widget, detail_widget, listen, stop in self.voice_panels:
+        standby_ready = self.models_ready and self.mic_enabled.isChecked() and not state.startswith("Wake-word") and mode != "idle"
+        for title_widget, detail_widget, listen, standby_btn, stop in self.voice_panels:
             title_widget.setText(title)
             title_widget.setStyleSheet(f"color: {self.theme[tone]};")
             detail_widget.setText(detail)
             listen.setEnabled(self.models_ready and self.mic_enabled.isChecked() and mode != "output")
+            standby_btn.setEnabled(standby_ready)
             stop.setEnabled(mode == "output")
         for wave in self.level_widgets:
             wave.set_mode(mode, tone)
@@ -989,7 +1011,21 @@ class Window(QMainWindow):
             self.worker.submit("sample", text)
             self.sample.clear()
 
+    def set_partial_transcript(self, text: str) -> None:
+        cleaned = (text or "").strip()
+        self.live_partial_text = cleaned
+        if hasattr(self, "live_partial_banner"):
+            if cleaned:
+                self.live_partial_banner.setText(f"Speaking now: {cleaned}")
+                self.live_partial_banner.setStyleSheet(f"color: {self.theme['accent']}; font-weight: 600;")
+                self.live_partial_banner.show()
+            else:
+                self.live_partial_banner.hide()
+                self.live_partial_banner.setText("")
+        self.refresh_voice()
+
     def add_transcript(self, evidence: dict) -> None:
+        self.set_partial_transcript("")
         self.clarification = False
         stamp = local_clock(evidence.get("captured_at") or evidence.get("transcribed_at"))
         self.voice_log.appendPlainText(f"{stamp}\n{evidence['text']}\n")

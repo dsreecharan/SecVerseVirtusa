@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
@@ -11,7 +12,7 @@ import sqlite3
 import sounddevice as sd
 from PySide6.QtCore import QThread, Signal
 
-from app.audio.capture import Capture, Segmenter, Utterance
+from app.audio.capture import Capture, Frame, Segmenter, Utterance, is_headphone_output
 from app.audio.models import RATE, extract_wake_command, uses_native_wake_model
 from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import machine
@@ -28,6 +29,7 @@ class Worker(QThread):
     problem = Signal(str)
     level = Signal(int)
     output_level = Signal(int)
+    partial_transcript = Signal(str)
     wake_detected = Signal()
     snapshot = Signal(object)
     simulator_preview = Signal(object)
@@ -69,6 +71,13 @@ class Worker(QThread):
         self.playback_cancel = Event()
         self.microphone_processing = None
         self.pending_speech_end = None
+        self.continuous_conversation = settings.continuous_conversation
+        self.barge_in_enabled = settings.barge_in
+        self._active_voice_session = False
+        self._voice_standby_pending = False
+        self._fast_partial_enabled = False
+        self._partial_next_at = 0.0
+        self._last_partial = ""
 
     def interrupt_playback(self) -> None:
         self.playback_cancel.set()
@@ -83,12 +92,16 @@ class Worker(QThread):
                 self.service.vad,
                 self.settings.silence_seconds,
                 onset_frames=3,
-                start_threshold=0.60,
-                sustain_threshold=0.45,
-                min_voiced_frames=6,
-                min_rms=60.0,
-                adaptive_snr=1.35,
+                start_threshold=0.58,
+                sustain_threshold=0.42,
+                min_voiced_frames=5,
+                min_rms=55.0,
+                adaptive_snr=1.30,
+                max_seconds=45.0,
+                long_silence_seconds=self.settings.long_silence_seconds,
+                long_utterance_seconds=1.8,
             )
+            self._fast_partial_enabled = (self.service.whisper.device == "cuda")
             self.standby_segmenter = Segmenter(
                 self.service.vad,
                 min(0.40, self.settings.silence_seconds),
@@ -164,7 +177,18 @@ class Worker(QThread):
                     self.level.emit(0)
                     self.state.emit("Microphone off")
             elif operation == "listen":
+                self._active_voice_session = True
                 self.arm()
+            elif operation == "standby":
+                self._active_voice_session = False
+                self._voice_standby_pending = False
+                self.standby()
+            elif operation == "continuous_mode":
+                self.continuous_conversation = bool(value)
+                if self.continuous_conversation and self.listening_until:
+                    self.arm(reset=False)
+            elif operation == "barge_in":
+                self.barge_in_enabled = bool(value)
             elif operation == "diagnostics":
                 report = machine()
                 report["database_integrity"] = self.service.store.integrity()
@@ -278,9 +302,12 @@ class Worker(QThread):
     def arm(self, *, reset: bool = True) -> None:
         if reset:
             self.segmenter.reset()
+            self._clear_partial()
         active = self.current and self.current["status"] == "active"
         verifying = active and (self.current.get("focus") or self.current.get("close_requested"))
         window = self.settings.encounter_listen_seconds if active else self.settings.follow_up_seconds
+        if self.continuous_conversation and (active or self._active_voice_session):
+            window = max(window, 120.0)
         self.listening_until = monotonic() + window
         if self.pending_voice:
             self.state.emit("Reply queued · microphone buffering")
@@ -290,11 +317,32 @@ class Worker(QThread):
 
     def standby(self) -> None:
         self.listening_until = 0
+        self._active_voice_session = False
+        self._clear_partial()
         if self.standby_segmenter:
             self.standby_segmenter.reset()
         self.service.wake.reset()
         paused = self.current and self.current["status"] == "paused"
         self.state.emit("Paused · say the wake phrase to resume" if paused else "Wake-word listening")
+
+    def _clear_partial(self) -> None:
+        self._partial_next_at = 0.0
+        if self._last_partial:
+            self._last_partial = ""
+            self.partial_transcript.emit("")
+
+    def _maybe_emit_partial(self, now: float) -> None:
+        if not self._fast_partial_enabled or not self.segmenter.started or now < self._partial_next_at:
+            return
+        audio = self.segmenter.current_audio()
+        if audio is None or audio.size < RATE // 2:
+            self._partial_next_at = now + 0.35
+            return
+        text = self.service.whisper.transcribe_partial(audio)
+        self._partial_next_at = monotonic() + 0.65
+        if text and text != self._last_partial:
+            self._last_partial = text
+            self.partial_transcript.emit(text)
 
     def read_microphone(self) -> None:
         if not self.listen or self.print_in_progress:
@@ -339,10 +387,16 @@ class Worker(QThread):
                         frame = self.microphone_processing.process(frame)
                     utterance = self.segmenter.feed(frame)
                     if utterance is not None:
+                        self._clear_partial()
                         self.process(utterance)
                         return
                     if self.segmenter.started and not already_started:
+                        self._partial_next_at = monotonic() + 0.55
                         self.state.emit("Speech detected")
+                    elif not self.segmenter.started and already_started:
+                        self._clear_partial()
+                    elif self.capture.frames.empty():
+                        self._maybe_emit_partial(monotonic())
                     if self.capture.frames.empty():
                         return
                     continue
@@ -350,6 +404,7 @@ class Worker(QThread):
                 if self.microphone_processing:
                     frame = self.microphone_processing.process(frame)
                 if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
+                    self._active_voice_session = True
                     self.arm()
                     self.wake_detected.emit()
                     self.segmenter.feed(frame)
@@ -361,6 +416,7 @@ class Worker(QThread):
                     transcript = self.service.whisper.transcribe(standby_utterance.pcm)
                     matched, remainder = extract_wake_command(transcript.text, self.settings.wake_phrase)
                     if matched:
+                        self._active_voice_session = True
                         self.arm()
                         self.wake_detected.emit()
                         if remainder:
@@ -430,7 +486,12 @@ class Worker(QThread):
                 return
             self.transcript.emit(evidence)
             self.publish()
-            if reply.operation in {"report", "print", "closed"}:
+            if reply.operation == "voice_standby":
+                self._active_voice_session = False
+                self._voice_standby_pending = True
+                extend_listening = False
+                reply_text = reply.text
+            elif reply.operation in {"report", "print", "closed"}:
                 export = self.service.export()
                 self.report.emit(export)
                 if reply.operation == "print":
@@ -451,9 +512,12 @@ class Worker(QThread):
             self.speak("SecVerse could not finish that action. Check the encounter before trying again.",
                        play=source == "microphone")
         finally:
+            self._clear_partial()
             if self.listen and not self.print_in_progress:
-                if self.current and self.current["status"] == "paused":
-                    self.standby()
+                if (self.current and self.current["status"] == "paused") or self._voice_standby_pending:
+                    if not self.pending_voice:
+                        self._voice_standby_pending = False
+                        self.standby()
                 elif extend_listening:
                     self.arm(reset=False)
                 else:
@@ -471,8 +535,13 @@ class Worker(QThread):
     def play_when_idle(self) -> None:
         if not self.pending_voice or self.print_in_progress or self.segmenter.started:
             return
-        if self.capture and not self.capture.suspend_for_playback():
-            return
+        barge_in = bool(self.barge_in_enabled and self.capture is not None)
+        if self.capture is not None:
+            if barge_in:
+                if self.capture.lost or not self.capture.frames.empty():
+                    return
+            elif not self.capture.suspend_for_playback():
+                return
         text = self.pending_voice
         review_target = self.pending_review
         if self.repeat_after_loss and not text.startswith("Audio interrupted."):
@@ -487,13 +556,63 @@ class Worker(QThread):
         self.playback_cancel.clear()
         if review_target:
             self.service.encounters.mark_readback_delivered(None)
-        self.state.emit("Speaking · microphone paused")
+        self.state.emit("Speaking · say anything to interrupt" if barge_in else "Speaking · microphone paused")
+
+        barge_frames: list[Frame] = []
+        barge_triggered = False
+        headphone_mode = is_headphone_output(self.settings.speaker) if barge_in else False
+        barge_tail: deque[Frame] = deque(maxlen=4)
+        barge_hits = 0
+        echo_floor = 0.0
+        playback_began = monotonic()
+        if barge_in:
+            self.service.vad.reset()
+
+        def monitor_barge_in() -> None:
+            nonlocal barge_hits, echo_floor, barge_triggered
+            if not barge_in or self.capture is None or barge_triggered:
+                return
+            vad = self.service.vad
+            size = vad.frame_size
+            elapsed = monotonic() - playback_began
+            for _ in range(3):
+                frame = self.capture.next(0)
+                if frame is None:
+                    break
+                if frame.gap:
+                    barge_hits = 0
+                    continue
+                if self.microphone_processing:
+                    frame = self.microphone_processing.process(frame)
+                barge_tail.append(frame)
+                rms = float(np.sqrt(np.mean(frame.pcm.astype(np.float32) ** 2)))
+                if not headphone_mode and elapsed < 0.24:
+                    echo_floor = max(echo_floor, rms * 0.85)
+                    continue
+                vad_peak = max((vad.score(frame.pcm[i:i + size])
+                                for i in range(0, len(frame.pcm) - size + 1, size)), default=0.0)
+                req_vad = 0.65 if headphone_mode else 0.78
+                req_rms = 110.0 if headphone_mode else max(420.0, echo_floor * 1.45)
+                req_hits = 3 if headphone_mode else 5
+                if vad_peak >= req_vad and rms >= req_rms:
+                    barge_hits += 1
+                    if barge_hits >= req_hits:
+                        barge_triggered = True
+                        barge_frames.extend(barge_tail)
+                        self.playback_cancel.set()
+                        return
+                else:
+                    barge_hits = max(0, barge_hits - 1)
+
         try:
-            played = self.service.piper.play_interruptible(text, self.playback_cancel, device=self.settings.speaker,
-                                                          on_level=self.output_level.emit)
+            played = self.service.piper.play_interruptible(
+                text, self.playback_cancel, device=self.settings.speaker,
+                on_level=self.output_level.emit, on_tick=monitor_barge_in if barge_in else None,
+            )
             if played.output_tick is not None and speech_end is not None:
                 self.playback_timing.emit((played.output_tick - speech_end) * 1000)
-            self.stop.wait(0.25)
+            if not barge_triggered:
+                self.stop.wait(0.08)
             if review_target and played.completed:
                 self.service.encounters.mark_readback_delivered(review_target)
         except (sd.PortAudioError, RuntimeError, ValueError, OSError) as error:
@@ -501,9 +620,20 @@ class Worker(QThread):
         finally:
             self.output_level.emit(0)
             if self.capture:
-                self.capture.resume_buffering()
+                if barge_in and not barge_triggered:
+                    self.capture.clear()
+                elif not barge_in:
+                    self.capture.resume_buffering()
+        if barge_triggered and self.listen:
+            self._active_voice_session = True
+            self.arm(reset=True)
+            self.wake_detected.emit()
+            for bf in barge_frames:
+                self.segmenter.feed(bf)
+            return
         if self.listen:
-            if self.current and self.current["status"] == "paused":
+            if (self.current and self.current["status"] == "paused") or self._voice_standby_pending:
+                self._voice_standby_pending = False
                 self.standby()
             else:
                 self.arm()

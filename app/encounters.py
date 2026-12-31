@@ -33,6 +33,7 @@ ALIASES = {
               "start a fresh patient chart", "create a new encounter", "create new encounter"},
     "pause": {"pause documentation", "pause encounter", "pause"},
     "resume": {"resume documentation", "resume encounter", "resume"},
+    "voice_standby": {"go to standby", "stop listening", "pause listening", "end voice session", "standby mode"},
     "read": {"read back pending entries", "read back pending entry", "readback pending entries",
              "readback pending entry", "read back", "readback", "repeat the last entry", "repeat last entry"},
     "read_medication": {"read back the medication", "readback the medication"},
@@ -252,6 +253,8 @@ class Encounters:
         intent = parse_intent(text)
         if intent == "start":
             return self.start(source)
+        if intent == "voice_standby":
+            return Reply("Returning to standby. Say Hey SecVerse when ready.", "voice_standby")
         if intent in {"report", "print"}:
             if self.last_id:
                 return Reply("", intent)

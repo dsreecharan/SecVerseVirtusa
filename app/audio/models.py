@@ -26,6 +26,14 @@ CLINICAL_HOTWORDS = (
     "Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, Dextrose, Oxygen, Pain score, "
     "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous."
 )
+CLINICAL_PROMPT = (
+    "Hey SecVerse. Emergency medical clinical dictation with clear punctuation, "
+    "vital signs like 120/80 mmHg, SpO2 98%, medications, and concise voice commands."
+)
+_HALLUCINATION_RE = re.compile(
+    r"^(?:thanks?(?:\s+you)?\s+for\s+watching[.!]*|thank\s+you[.!]*|subscribe[.!]*|subtitles?\s+by.*|bye[.!]*|[.\s,!?\-]+)$",
+    re.I,
+)
 SECVERSE_WAKE_PREFIX = re.compile(
     r"^\s*(?:(?:hey|hi|ok|okay|yo|uh|a)[,\s]+)?(?:sec[\s-]*verse|secverse|sec[\s-]*first|sick[\s-]*verse|"
     r"second[\s-]*verse|six[\s-]*verse|check[\s-]*verse|safe[\s-]*verse|tech[\s-]*verse|sack[\s-]*verse|"
@@ -162,16 +170,45 @@ class Whisper:
         return Transcript(" ".join(segment["text"] for segment in segments), segments,
                           round((time.perf_counter() - started) * 1000), f"{self.device} / {self.compute}")
 
-    def _decode(self, samples: np.ndarray) -> tuple[dict, ...]:
-        segments, _ = self.model.transcribe(samples, language="en", beam_size=3, vad_filter=False,
-                                            condition_on_previous_text=False, hotwords=CLINICAL_HOTWORDS)
+    def transcribe_partial(self, pcm: np.ndarray) -> str:
+        """Fast greedy transcription pass over trailing active speech for live ChatGPT-style captions."""
+        if pcm.size < RATE // 3:
+            return ""
+        clipped = pcm[-10 * RATE:] if pcm.size > 10 * RATE else pcm
+        samples = clipped.astype(np.float32) / 32768.0 if clipped.dtype == np.int16 else clipped.astype(np.float32)
+        try:
+            segments = self._decode(samples, fast=True)
+        except (RuntimeError, ValueError, OSError):
+            return ""
+        return " ".join(segment["text"] for segment in segments).strip()
+
+    def _decode(self, samples: np.ndarray, *, fast: bool = False) -> tuple[dict, ...]:
+        kwargs = {
+            "language": "en",
+            "condition_on_previous_text": False,
+            "hotwords": CLINICAL_HOTWORDS,
+            "initial_prompt": CLINICAL_PROMPT,
+            "no_speech_threshold": 0.72,
+        }
+        if fast:
+            kwargs.update({"beam_size": 1, "best_of": 1, "temperature": 0.0, "without_timestamps": True})
+        else:
+            kwargs.update({
+                "beam_size": 3,
+                "best_of": 3,
+                "repetition_penalty": 1.06,
+                "no_repeat_ngram_size": 4,
+                "hallucination_silence_threshold": 0.6,
+            })
+        segments, _ = self.model.transcribe(samples, **kwargs)
         kept = []
+        prompt_cf = CLINICAL_PROMPT.casefold()
         for segment in segments:
-            text = segment.text.strip()
-            if not text:
+            text = " ".join(segment.text.split()).strip()
+            if not text or text.casefold() == prompt_cf or _HALLUCINATION_RE.match(text):
                 continue
             no_speech = float(getattr(segment, "no_speech_prob", 0.0) or 0.0)
-            if no_speech > 0.85 and float(segment.avg_logprob) < -1.10:
+            if no_speech > 0.78 and float(segment.avg_logprob) < -1.05:
                 continue
             kept.append({
                 "start_seconds": float(segment.start),
@@ -214,7 +251,7 @@ class Piper:
         winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
 
     def play_interruptible(self, text: str, cancel: Event, *, device: int | None = None,
-                           on_level=None) -> Playback:
+                           on_level=None, on_tick=None) -> Playback:
         import sounddevice as sd
 
         with wave.open(io.BytesIO(self.reply_wave_bytes(text)), "rb") as wav:
@@ -249,7 +286,9 @@ class Piper:
         with sd.RawOutputStream(samplerate=rate, channels=1, dtype="int16", blocksize=round(rate * .02),
                                 device=device, extra_settings=extra, callback=render,
                                 finished_callback=finished.set) as stream:
-            while not finished.wait(.05):
+            while not finished.wait(.04):
+                if on_tick is not None:
+                    on_tick()
                 if cancel.is_set():
                     stream.abort()
                     break

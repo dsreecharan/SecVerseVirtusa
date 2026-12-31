@@ -18,7 +18,10 @@ class Settings:
     wake_phrase: str = "Hey SecVerse"
     wake_threshold: float = 0.5
     noise_suppression: bool = True
-    silence_seconds: float = 0.8
+    continuous_conversation: bool = True
+    barge_in: bool = True
+    silence_seconds: float = 0.7
+    long_silence_seconds: float = 1.15
     follow_up_seconds: float = 12
     encounter_listen_seconds: float = 45
     simulator_scenario: str = "transport-demo"
