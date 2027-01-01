@@ -155,9 +155,9 @@ class Window(QMainWindow):
         self.settings = settings
         self.preferences = QSettings(str(settings.data / "appearance.ini"), QSettings.Format.IniFormat)
         saved_prefs = load_preferences(settings.data)
-        self.theme_name = str(saved_prefs.get("theme") or self.preferences.value("theme", "Dark"))
+        self.theme_name = str(saved_prefs.get("theme") or "Clinical Navy")
         if self.theme_name not in THEMES:
-            self.theme_name = "Dark"
+            self.theme_name = "Clinical Navy"
         if "reduced_motion" in saved_prefs:
             self.reduced_motion = bool(saved_prefs["reduced_motion"])
         else:
@@ -245,8 +245,11 @@ class Window(QMainWindow):
         side.setContentsMargins(13, 18, 13, 14)
         side.setSpacing(4)
         identity = QHBoxLayout()
+        identity.setSpacing(10)
         mark = QLabel()
-        mark.setFixedSize(29, 28)
+        mark.setObjectName("BrandBadge")
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark.setFixedSize(34, 34)
         self.icon_widgets.append((mark, "audio-lines"))
         identity.addWidget(mark)
         identity.addWidget(label("SecVerse Edge", "Brand"), 1)
@@ -267,10 +270,10 @@ class Window(QMainWindow):
             self.navigation.addButton(choice, index)
             side.addWidget(choice)
         side.addStretch()
-        context, context_layout = card("Notice")
-        context_layout.setContentsMargins(10, 9, 10, 9)
-        context_layout.addWidget(label("Synthetic training", "Badge"))
-        context_layout.addWidget(label(f"Wake phrase  ·  {self.settings.wake_phrase}", "Caption"))
+        context, context_layout = card("HeroNotice")
+        context_layout.setContentsMargins(13, 12, 13, 12)
+        context_layout.addWidget(label("SYNTHETIC TRAINING", "Badge"))
+        context_layout.addWidget(label(f"Wake phrase · {self.settings.wake_phrase}", "Caption"))
         side.addWidget(context)
         self.nav_marker = QFrame(sidebar)
         self.nav_marker.setFixedSize(3, 19)
@@ -339,6 +342,7 @@ class Window(QMainWindow):
 
     def navigate(self, index: int) -> None:
         self.navigation.button(index).setChecked(True)
+        self._refresh_nav_icons()
         if self.stack.currentIndex() == index:
             return
         self.finish_transition()
@@ -390,6 +394,15 @@ class Window(QMainWindow):
             self.stack.currentWidget().setGraphicsEffect(None)
             self.effect = None
 
+    def _refresh_nav_icons(self) -> None:
+        if not hasattr(self, "icon_widgets"):
+            return
+        for widget, symbol in self.icon_widgets:
+            if widget.objectName() == "Navigation" and isinstance(widget, QPushButton):
+                nav_color = self.theme["on_action" if widget.isChecked() else "muted"]
+                widget.setIcon(icon(symbol, nav_color, 17))
+                widget.setIconSize(icon(symbol, nav_color, 17).actualSize(widget.iconSize()))
+
     def apply_appearance(self) -> None:
         self.theme_name = self.theme_selector.currentText()
         self.reduced_motion = self.motion.isChecked()
@@ -401,11 +414,16 @@ class Window(QMainWindow):
             self.finish_transition()
             self.move_nav_marker(self.stack.currentIndex(), animate=False)
         self.setStyleSheet(stylesheet(self.theme))
-        self.nav_marker.setStyleSheet(f"background: {self.theme['accent']}; border-radius: 1px;")
+        self.nav_marker.setStyleSheet(f"background: {self.theme['on_action']}; border-radius: 1px;")
         for widget, symbol in self.icon_widgets:
-            color = self.theme["on_action" if widget.objectName() == "Primary" else "accent"]
+            if widget.objectName() == "BrandBadge":
+                color = self.theme["on_action"]
+            elif widget.objectName() == "Navigation" and isinstance(widget, QPushButton):
+                color = self.theme["on_action" if widget.isChecked() else "muted"]
+            else:
+                color = self.theme["on_action" if widget.objectName() == "Primary" else "accent"]
             if isinstance(widget, QLabel):
-                widget.setPixmap(icon(symbol, color, 21).pixmap(21, 21))
+                widget.setPixmap(icon(symbol, color, 20).pixmap(20, 20))
             else:
                 widget.setIcon(icon(symbol, color, 17))
                 widget.setIconSize(icon(symbol, color, 17).actualSize(widget.iconSize()))
@@ -484,8 +502,8 @@ class Window(QMainWindow):
         metrics = QHBoxLayout()
         metrics.setSpacing(9)
         for metric in VITALS:
-            frame, inner = card()
-            inner.setContentsMargins(12, 10, 12, 10)
+            frame, inner = card("VitalTile")
+            inner.setContentsMargins(14, 12, 14, 12)
             value = label("—", "Metric")
             provenance = label("Awaiting reading", "Caption")
             inner.addWidget(label(metric, "Caption"))

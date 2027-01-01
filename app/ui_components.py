@@ -14,14 +14,27 @@ from PySide6.QtWidgets import (
 )
 
 THEMES = {
-    "Dark": dict(window="#101820", rail="#0d141b", surface="#16212b", raised="#1b2936", border="#2b3b49",
-                 ink="#edf4f8", muted="#a2b3c3", accent="#80e6e3", action="#95eeeb", on_action="#13282a",
-                 active="#1d383f", positive="#86dec0", attention="#f4cd89", danger="#ffa8ac",
-                 processing="#a5bdff", speaking="#c9b2ff", quiet="#263744", shadow="#090f16"),
-    "Light": dict(window="#ecf2f6", rail="#f7fafc", surface="#ffffff", raised="#f2f7fa", border="#cddbe5",
-                  ink="#162b3a", muted="#465d70", accent="#006e76", action="#087079", on_action="#ffffff",
-                  active="#dceff0", positive="#176b53", attention="#805112", danger="#9b2e45",
-                  processing="#2e52a1", speaking="#66419f", quiet="#d7e4ec", shadow="#ccdae0"),
+    "Clinical Navy": dict(
+        window="#f4f7fb", rail="#ffffff", surface="#ffffff", raised="#edf3fa", border="#e1e8f2",
+        ink="#0b1e3b", muted="#64748b", accent="#0b1e3b", action="#0b1e3b", on_action="#ffffff",
+        hover_action="#15325e", disabled_action="#94a3b8", active="#e8f0fc", positive="#0f766e", attention="#b45309",
+        danger="#be123c", processing="#1d4ed8", speaking="#5b21b6", quiet="#e6edf6",
+        shadow="#d5dfec", hero="#0b1e3b", hero_ink="#ffffff", hero_muted="#a9bdd8",
+    ),
+    "Light": dict(
+        window="#ecf2f6", rail="#f7fafc", surface="#ffffff", raised="#f2f7fa", border="#cddbe5",
+        ink="#162b3a", muted="#465d70", accent="#006e76", action="#087079", on_action="#ffffff",
+        hover_action="#065a62", disabled_action="#9bb8bd", active="#dceff0", positive="#176b53", attention="#805112",
+        danger="#9b2e45", processing="#2e52a1", speaking="#66419f", quiet="#d7e4ec",
+        shadow="#ccdae0", hero="#162b3a", hero_ink="#ffffff", hero_muted="#b7c7d6",
+    ),
+    "Dark": dict(
+        window="#101820", rail="#0d141b", surface="#16212b", raised="#1b2936", border="#2b3b49",
+        ink="#edf4f8", muted="#a2b3c3", accent="#80e6e3", action="#95eeeb", on_action="#13282a",
+        hover_action="#aef5f2", disabled_action="#263744", active="#1d383f", positive="#86dec0", attention="#f4cd89",
+        danger="#ffa8ac", processing="#a5bdff", speaking="#c9b2ff", quiet="#263744",
+        shadow="#090f16", hero="#1b2936", hero_ink="#edf4f8", hero_muted="#a2b3c3",
+    ),
 }
 ICON_ROOT = Path(__file__).resolve().parents[1] / "assets" / "ui" / "lucide"
 
@@ -29,54 +42,61 @@ ICON_ROOT = Path(__file__).resolve().parents[1] / "assets" / "ui" / "lucide"
 def stylesheet(theme: dict) -> str:
     return Template("""
     QMainWindow, QWidget#Workspace, QDialog#EntryEditor { background: $window; }
-    QWidget { color: $ink; font-family: 'Segoe UI'; font-size: 14px; }
+    QWidget { color: $ink; font-family: 'Segoe UI Variable Text', 'Inter', 'Plus Jakarta Sans', 'Segoe UI'; font-size: 14px; }
     QFrame#Sidebar { background: $rail; border-right: 1px solid $border; }
     QFrame#TopBar { border-bottom: 1px solid $border; }
-    QFrame#Card { background: $surface; border: 1px solid $border; border-radius: 15px; }
-    QFrame#VoiceCard { background: $surface; border: 1px solid $border; border-radius: 17px; }
-    QFrame#Notice { background: $raised; border: 1px solid $border; border-radius: 11px; }
-    QLabel#Brand, QLabel#Section { font-size: 17px; font-weight: 600; }
-    QLabel#Heading { font-size: 28px; font-weight: 650; }
-    QLabel#VoiceTitle { font-size: 29px; font-weight: 650; }
-    QLabel#Metric { font-size: 23px; font-weight: 650; }
+    QFrame#Card { background: $surface; border: 1px solid $border; border-radius: 18px; }
+    QFrame#VoiceCard { background: $surface; border: 1px solid $border; border-radius: 20px; }
+    QFrame#VitalTile { background: $raised; border: 1px solid $border; border-radius: 16px; }
+    QFrame#Notice { background: $raised; border: 1px solid $border; border-radius: 14px; }
+    QFrame#HeroNotice { background: $hero; border: 1px solid $hero; border-radius: 16px; }
+    QFrame#HeroNotice QLabel { color: $hero_ink; }
+    QFrame#HeroNotice QLabel#Caption { color: $hero_muted; font-size: 12px; }
+    QLabel#Brand, QLabel#Section { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 16px; font-weight: 700; }
+    QLabel#Brand { font-size: 17px; }
+    QLabel#BrandBadge { background: $action; border-radius: 10px; }
+    QLabel#Heading { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 26px; font-weight: 700; }
+    QLabel#VoiceTitle { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 28px; font-weight: 700; }
+    QLabel#Metric { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 24px; font-weight: 700; }
     QLabel#Caption, QLabel#NavGroup { color: $muted; font-size: 13px; }
-    QLabel#NavGroup { font-weight: 600; }
-    QLabel#Badge { font-size: 12px; font-weight: 600; }
-    QLabel#Status { background: $active; color: $accent; padding: 6px 10px; border-radius: 8px; font-weight: 600; }
-    QLabel#Warning { color: $attention; }
-    QPushButton, QComboBox, QLineEdit { background: $raised; border: 1px solid $border; border-radius: 8px; padding: 8px 12px; min-height: 19px; }
-    QPushButton { font-weight: 600; }
-    QPushButton:hover, QComboBox:hover { background: $active; }
+    QLabel#NavGroup { font-weight: 600; font-size: 12px; }
+    QLabel#Badge { font-size: 12px; font-weight: 700; }
+    QLabel#Status { background: $active; color: $accent; padding: 7px 13px; border-radius: 12px; font-weight: 600; font-size: 13px; }
+    QLabel#Warning { color: $attention; font-weight: 600; }
+    QPushButton, QComboBox, QLineEdit { background: $surface; border: 1px solid $border; border-radius: 13px; padding: 8px 14px; min-height: 20px; }
+    QPushButton { background: $raised; font-weight: 600; }
+    QPushButton:hover, QComboBox:hover { background: $active; border-color: $accent; }
     QPushButton:pressed { background: $quiet; padding-top: 9px; padding-bottom: 7px; }
     QPushButton:focus, QComboBox:focus, QLineEdit:focus { border-color: $accent; }
-    QPushButton:disabled { color: $muted; background: $surface; }
-    QPushButton#Primary { background: $action; color: $on_action; border-color: $action; }
-    QPushButton#Primary:hover { border-color: $ink; }
-    QPushButton#Primary:disabled { background: $quiet; color: $muted; border-color: $border; }
-    QPushButton#Navigation { background: transparent; text-align: left; border-color: transparent; font-weight: 500; padding: 9px 11px; }
-    QPushButton#Navigation:hover, QPushButton#Navigation:checked { background: $active; color: $accent; }
+    QPushButton:disabled { color: $muted; background: $surface; border-color: $border; }
+    QPushButton#Primary { background: $action; color: $on_action; border-color: $action; border-radius: 14px; padding: 9px 16px; }
+    QPushButton#Primary:hover { background: $hover_action; border-color: $hover_action; }
+    QPushButton#Primary:disabled { background: $disabled_action; color: $on_action; border-color: $disabled_action; }
+    QPushButton#Navigation { background: transparent; color: $muted; text-align: left; border-color: transparent; border-radius: 13px; font-weight: 600; padding: 10px 13px; }
+    QPushButton#Navigation:hover { background: $active; color: $ink; }
+    QPushButton#Navigation:checked { background: $action; color: $on_action; border-color: $action; }
     QPushButton#Navigation:focus { border-color: $accent; }
-    QListWidget, QPlainTextEdit, QTableWidget { background: $surface; border: 1px solid $border; border-radius: 9px; padding: 4px; }
-    QListWidget::item { padding: 9px 6px; border-radius: 6px; }
+    QListWidget, QPlainTextEdit, QTableWidget { background: $surface; border: 1px solid $border; border-radius: 14px; padding: 6px; }
+    QListWidget::item { padding: 9px 8px; border-radius: 9px; }
     QListWidget::item:selected { background: $active; color: $ink; }
     QListWidget#EventList { background: transparent; border: none; outline: none; padding: 0px; }
     QListWidget#EventList::item { padding: 0px; }
     QTableWidget { alternate-background-color: $raised; gridline-color: $border; }
-    QHeaderView::section { background: $raised; color: $muted; font-weight: 600; padding: 7px; border: none; }
-    QComboBox QAbstractItemView { color: $ink; background: $surface; selection-background-color: $active; selection-color: $ink; }
+    QHeaderView::section { background: $raised; color: $muted; font-weight: 600; padding: 8px; border: none; }
+    QComboBox QAbstractItemView { color: $ink; background: $surface; selection-background-color: $active; selection-color: $ink; border-radius: 10px; }
     QScrollArea { background: transparent; border: 0; }
-    QScrollArea#Paper { background: $quiet; border-radius: 12px; }
+    QScrollArea#Paper { background: $quiet; border-radius: 16px; }
     QWidget#PaperStage { background: $quiet; }
-    QMenu { background: $surface; color: $ink; border: 1px solid $border; padding: 4px; }
-    QMenu::item { padding: 8px 18px; }
+    QMenu { background: $surface; color: $ink; border: 1px solid $border; border-radius: 12px; padding: 5px; }
+    QMenu::item { padding: 8px 18px; border-radius: 8px; }
     QMenu::item:selected { background: $active; color: $ink; }
-    QTabBar::tab { color: $muted; padding: 10px 14px; border-bottom: 2px solid transparent; }
+    QTabBar::tab { color: $muted; padding: 10px 14px; border-bottom: 2px solid transparent; font-weight: 600; }
     QTabBar::tab:selected { color: $accent; border-bottom-color: $accent; }
     QTabBar::tab:disabled { color: $muted; }
     QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-    QScrollBar::handle:vertical { background: $border; border-radius: 3px; min-height: 28px; }
+    QScrollBar::handle:vertical { background: $border; border-radius: 4px; min-height: 28px; }
     QScrollBar::add-page, QScrollBar::sub-page, QScrollBar::add-line, QScrollBar::sub-line { background: transparent; border: none; height: 0px; }
-    QToolTip { color: $ink; background: $raised; border: 1px solid $border; }
+    QToolTip { color: $ink; background: $surface; border: 1px solid $border; }
     """).substitute(theme)
 
 
@@ -124,7 +144,7 @@ class VoiceWave(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.theme = THEMES["Dark"]
+        self.theme = THEMES["Clinical Navy"]
         self.tone = "accent"
         self.mode = "idle"
         self.levels = deque([0.0] * 43, maxlen=43)
@@ -201,7 +221,7 @@ class VoiceWave(QWidget):
 class EventDelegate(QStyledItemDelegate):
     def __init__(self, parent, compact: bool):
         super().__init__(parent)
-        self.theme = THEMES["Dark"]
+        self.theme = THEMES["Clinical Navy"]
         self.compact = compact
 
     def sizeHint(self, option, index) -> QSize:
@@ -222,8 +242,8 @@ class EventDelegate(QStyledItemDelegate):
             painter.drawEllipse(QPointF(rect.left() + 9, rect.center().y()), 4, 4)
             rect.adjust(23, 0, 0, 0)
         painter.setPen(QPen(QColor(colors["accent" if selected else "border"]), 1))
-        painter.setBrush(QColor(colors["active" if selected else "surface"]))
-        painter.drawRoundedRect(rect, 10, 10)
+        painter.setBrush(QColor(colors["raised" if selected else "surface"]))
+        painter.drawRoundedRect(rect, 14, 14)
         left = rect.left() + 12
         top = rect.top() + 8
         if not self.compact:
@@ -235,11 +255,11 @@ class EventDelegate(QStyledItemDelegate):
         painter.setPen(QColor(colors["muted"]))
         title = row["kind"] + ("   /   " + row["time"] if row["time"] else "")
         state = row["status"]
-        state_width = painter.fontMetrics().horizontalAdvance(state) + 16
-        badge = QRectF(rect.right() - state_width - 10, top, state_width, 21)
-        painter.setBrush(translucent(colors[row["tone"]], 28))
+        state_width = painter.fontMetrics().horizontalAdvance(state) + 18
+        badge = QRectF(rect.right() - state_width - 10, top, state_width, 22)
+        painter.setBrush(translucent(colors[row["tone"]], 30))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(badge, 6, 6)
+        painter.drawRoundedRect(badge, 9, 9)
         painter.setPen(QColor(colors[row["tone"]]))
         painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, state)
         painter.setPen(QColor(colors["muted"]))
