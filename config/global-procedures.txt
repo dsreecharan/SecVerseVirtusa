@@ -1,0 +1,440 @@
+aaa repair
+abdominal paracentesis
+abdominal surgery
+abdominal thrusts
+abdominoplasty
+above knee amputation
+above knee amputation (aka)
+abscess drainage
+activated charcoal administration
+adenoid removal
+adenoid removal (adenoidectomy)
+adenoidectomy
+amputation
+anal/rectal surgery
+anterior chamber reformation
+aortic aneurysm repair
+aortic valve replacement
+appendectomy
+arm amputation
+arterial line insertion
+arteriovenous fistula surgery
+artery surgery
+arthrocentesis
+assisted vaginal delivery
+backboard immobilization
+bag valve mask ventilation
+below knee amputation
+below knee amputation (bka)
+bidirectional glenn shunt
+biliary surgery
+billroth i gastrectomy
+billroth ii gastrectomy
+bimanual uterine compression
+biopsy
+bipap ventilation
+bladder sphincterotomy
+bladder suspension
+blepharoplasty
+blepharoplasty (eyelid surgery)
+blood transfusion
+bone graft
+bone marrow aspiration
+bone marrow biopsy
+bone marrow transplant
+bone marrow transplant (bmt)
+bone surgery
+botox injection
+bowel revision
+brain aneurysm repair
+brain aneurysm repair with clips
+brain aneurysm repair with coil embolization
+brain surgery
+brain surgery (craniotomy)
+breast biopsy
+breast enlargement
+breast implant
+breast lift
+breast lumpectomy
+breast reconstruction
+breast reduction - both sides
+breast reduction - one side
+breast removal
+breast surgery
+bronchoscopy
+brow lift
+burr hole drainage
+buttock augmentation
+buttock lift
+bystander cpr
+cardiac pacemaker
+cardiac surgery
+carotid endarterectomy
+carpal tunnel release
+cast application
+castration
+cataract extraction and insertion of intraocular lens
+cataract surgery
+central line placement
+central nervous system shunt
+central venous catheterization
+cesarean section
+cheek augmentation
+cheek augmentation (cheek implant)
+cheek implant
+cheek lift
+chemical peel
+chest compressions
+chest radiograph
+chest tube insertion
+chin augmentation
+chin augmentation (chin implant)
+chin implant
+cholecystectomy
+circumcision
+cleft lip and/or palate repair
+cleft lip/pal surgery
+closed reduction
+cochlear implant
+colectomy
+collagen injection
+colon cancer screening
+colon surgery
+colonoscopy
+colostomy
+colostomy or ileostomy
+computed tomography scan
+congenital heart disease surgery
+congenital lacrimal obstruction probe
+congenital lacrimal obstruction probe (tear duct probe)
+coronary angiography
+coronary artery angioplasty/stenting
+coronary artery bypass grafting
+coronary bypass
+cosmetic surgery
+cpap therapy
+craniectomy
+craniotomy
+cricothyrotomy
+ct scan
+cyberknife radiosurgery
+cystectomy
+cystostomy - suprapubic
+decubitus surgery
+dental/mouth surgery
+diaphragm surgery
+dilitation and curettage
+diskectomy
+duodenal repair
+duodenal surgery
+duodenal trauma repair
+duodenal ulcer repair
+e-fast ultrasound
+ear tube (pe tube) insertion
+echocardiography
+electrical cardioversion
+emergency laparotomy
+endarterectomy
+endocrine surgery
+endoscopic retrograde cholangiopancreatography
+endotracheal intubation
+enucleation
+epistaxis cautery
+ercp
+escharotomy
+esophageal surgery
+esophagus dilation
+evacuation of hematoma
+exchange transfusion
+exploratory laparotomy
+external ear surgery
+external fixation
+external jugular cannulation
+extracapsular cataract extraction
+extremity plastic surgery
+eye removal
+eye removal (enucleation)
+eyelid surgery
+face lift
+fasciotomy
+fat injection
+fibrinolysis
+filtering bleb revision
+finger amputation
+focused assessment with sonography in trauma
+foley catheterization
+fontan procedure
+foot amputation
+foreign body removal
+fracture repair - with cast
+fracture repair - with rods, plates, pins, or screws
+fresh frozen plasma transfusion
+g-type feeding tube placement
+gallbladder removal
+gallbladder removal (cholecystectomy)
+gallbladder removal (cholecystectomy) - laparoscopic
+gamma knife radiosurgery
+gastrectomy
+gastrectomy - subtotal
+gastrectomy - total
+gastric lavage
+gastric repair
+gastroenterostomy
+gastrointestinal surgery
+gastrostomy
+genitourinary surgery
+gj-type feeding tube placement
+hair transplant
+hand/arm surgery
+head and neck surgery for cancer
+heart defibrillator (icd) implant
+heart pacemaker implant
+heart transplant
+heart valve - mechanical
+heart valve replacement
+heimlich maneuver
+hemodialysis
+hemorrhoidectomy
+hemostatic packing
+hernia repair
+high flow nasal cannula
+hip arthroplasty - total
+hip replacement
+hysterectomy
+hysterectomy - total abdominal
+hysterectomy - vaginal
+icd implantation
+icd insertion
+ileectomy
+ileostomy
+immobilization
+incision and drainage
+intercostal drain insertion
+internal fixation
+intracranial surgery
+intraosseous access
+intrauterine device
+intrauterine device (iud)
+j-type feeding tube placement
+joint aspiration
+joint injection
+kidney removal
+kidney removal (nephrectomy)
+knee arthroplasty - total
+knee replacement
+laceration repair
+laminectomy
+laparoscopy
+laparotomy
+laparotomy - exploratory
+laryngeal mask airway
+laryngectomy
+larynx removal
+larynx removal (laryngectomy)
+laser eye surgery
+laser eye surgery (lasik/ltk/prk)
+laser hair removal
+laser photocoagulation to retina
+laser surgery
+lasik/ltk/prk
+leg amputation
+limb amputation
+lip enhancement
+liposuction
+lithotripsy
+liver surgery
+liver transplant
+lower segment cesarean section
+lumbar puncture
+lumboperitoneal (lp) shunt
+lung removal
+lung removal (pneumonectomy)
+lung transplant
+lung transplant -bilateral
+lymph surgery
+magnetic resonance imaging
+manual removal of placenta
+manual ventilation
+mastectomy
+mastectomy (breast removal)
+mastoidectomy
+mechanical thrombectomy
+mechanical ventilation
+mediastinal surgery
+meningocele surgery
+microdermabrasion
+mitral valve replacement
+modified blalock-taussig shunt
+mohs surgery
+mole removal
+mri scan
+musculoskeletal surgery
+myringotomy
+nasal packing
+nasal septum surgery
+nasogastric tube insertion
+needle cricothyrotomy
+nephrectomy
+nephrectomy (kidney removal)
+nephrolithotomy
+nerve entrapment surgery
+nerve surgery
+neurosurgery
+neurosurgical diagnostic procedure
+nevus removal
+nevus removal (mole removal)
+nissen fundoplication
+non-invasive ventilation
+norwood procedure
+nose surgery
+ocular trabeculectomy
+oophorectomy
+open heart surgery
+open reduction
+open reduction/internal fixation
+ophthalmologic surgery
+orchiectomy
+orogastric tube insertion
+ostomy
+ostomy (colostomy or ileostomy)
+ostomy takedown
+otoplasty
+otoplasty (external ear surgery)
+pacemaker implantation
+packed red blood cell transfusion
+pancreas surgery
+pancreas transplant
+pancreatectomy
+pancreaticoduodenectomy
+paracentesis
+paracentesis - therapeutic
+parathyroidectmy
+pectus excavatum repair
+pelvic stabilization
+penile prosthesis
+percutaneous coronary intervention
+percutaneous transluminal coronary angioplasty
+percutaneous transluminal coronary angioplasty (ptca)
+pericardial surgery
+pericardiocentesis
+peripheral nerve surgery
+peritoneal adhesion release
+peritoneal dialysis
+photorejuvenation
+picc insertion
+plasmapheresis
+plastic surgery
+platelet transfusion
+pneumonectomy
+point-of-care ultrasound
+polypectomy
+portocaval shunt
+pressure equalizing (pe) tubes
+proning
+prostatectomy
+prostatectomy - radical
+prosthetic cardiac valve
+pulmonary resection
+pyloromyotomy
+pyloroplasty-vagotomy
+rapid sequence intubation
+reconstruction procedure
+removal of vertebral disk
+removal of vertebral disk (diskectomy)
+removal of vertebral lamina
+removal of vertebral lamina (laminectomy)
+renal transplant
+resuscitation after cardiac arrest
+resuscitative endovascular balloon occlusion
+resuscitative thoracotomy
+rhinoplasty
+rhinoplasty (nose surgery)
+rhytidectomy
+rhytidectomy (face lift)
+rotator cuff repair
+roux-en-y gastric bypass - laparoscopic
+roux-en-y gastric bypass - open
+rsi
+ryles tube insertion
+salpingectomy
+salpingectomy with oophorectomy - bilateral
+sclerotherapy for varicose or spider veins
+skin graft
+skin grafting
+small bowel resection
+small bowel surgery
+small intestine transplant
+spinal (vertebral) fusion - back or neck
+spine surgery
+spleen removal
+spleen removal (splenectomy)
+spleen removal (splenectomy) - partial
+splenectomy
+splenorenal shunt
+stapling
+stem cell transplant
+stripping of vein
+supraglottic airway placement
+suprapubic catheterization
+surgical cricothyrotomy
+surgical procedure
+suturing
+sympathectomy
+synchronized cardioversion
+tattoo removal
+tear duct probe
+therapeutic carpal tunnel injection
+therapeutic hypothermia
+thoracentesis
+thoracostomy
+thoracotomy
+thrombectomy
+thrombolysis
+thymectomy
+thyroidectomy
+tonsillectomy
+tooth extraction
+tooth implant
+tracheostomy
+traction application
+transcutaneous pacing
+transjugular intrahepatic portosystemic shunt (tips) placement
+transurethral resection of prostate
+transurethral resection of prostate (turp)
+transvenous pacing
+tubal ligation
+tubal ligation - bilateral
+tubal ligation - laparoscopic
+tubal ligation - postpartum
+tube thoracostomy
+tummy tuck
+tummy tuck (abdominoplasty)
+turbinectomy
+turp
+umbilical hernia repair
+umbilical vein catheterization
+upper gastrointestinal endoscopy
+ureter stent insertion
+urinary catheterization
+urinary ileostomy
+urinary sphincter - artificial
+uterine cervix cerclage
+uterine massage
+vaginal delivery
+valvulotomy
+varicose vein surgery
+vascular surgery
+vasectomy
+vena cava filter insertion
+vena cava ligation
+venous cutdown
+venous port insertion
+ventriculoperitoneal (vp) shunt
+weak eye muscle (strabismus) repair
+weight loss (bariatric) surgery
+whipple procedure
+whipple procedure (pancreaticoduodenectomy)
+whole bowel irrigation
+wound debridement
+wound irrigation
+x-ray

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
+from pathlib import Path
 
 from app.clinical.language import NUMBER, number, stated_time
 from app.clinical.medication import (CONTEXTUAL_TERMS, DOSE, identity, medication_fields, normalize_route,
@@ -68,6 +70,37 @@ PROCEDURES = {
     "Patient positioning": r"recovery position|patient positioning|placed (?:supine|prone|upright)",
 }
 PROCEDURE_RULES = {label: re.compile(rf"\b(?:{pattern})\b", re.I) for label, pattern in PROCEDURES.items()}
+_PROC_WORD = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+
+
+@lru_cache(maxsize=1)
+def global_procedure_terms() -> frozenset[str]:
+    """Load global clinical, surgical, diagnostic, and emergency procedures from config/global-procedures.txt."""
+    path = Path(__file__).resolve().parents[2] / "config" / "global-procedures.txt"
+    if not path.is_file():
+        return frozenset()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return frozenset(line.strip().casefold() for line in lines if len(line.strip()) >= 4)
+
+
+def global_procedure_spans(clause: str):
+    """Yield (start, end, formatted_label) spans matching curated global procedures in O(tokens)."""
+    terms = global_procedure_terms()
+    if not terms:
+        return
+    tokens = list(_PROC_WORD.finditer(clause))
+    i = 0
+    while i < len(tokens):
+        for j in range(min(i + 5, len(tokens)), i, -1):
+            a, b = tokens[i].start(), tokens[j - 1].end()
+            cand = clause[a:b].casefold()
+            if cand in terms:
+                if (a == 0 or not clause[a - 1].isalnum()) and (b == len(clause) or not clause[b].isalnum()):
+                    yield a, b, cand[:1].upper() + cand[1:]
+                    i = j
+                    break
+        else:
+            i += 1
 SITE_RULE = re.compile(rf"\b(?:(?P<side>{SIDE}) )?(?P<site>{SITE})\b", re.I)
 PAIN = re.compile(rf"\b(?:(?P<severity>{SEVERITY}) )?"
                   rf"(?:(?:(?P<side>{SIDE}) )?(?P<site>{SITE}|abdominal) pain|"
@@ -248,6 +281,19 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
                 if outcome:
                     attributes["reported_outcome"] = outcome[1]
                 candidates.append(Candidate("procedure", label, start + match.start(), start + match.end(), attributes))
+        if ACTION.search(clause) or PLANNED.search(clause) or ATTEMPTED.search(clause):
+            for p_start, p_end, p_label in global_procedure_spans(clause):
+                attributes = {}
+                if len(sites) == 1:
+                    attributes["site"] = sites[0]["site"].lower()
+                    if sites[0]["side"]:
+                        attributes["laterality"] = sites[0]["side"].lower()
+                if ATTEMPTED.search(clause) and INCOMPLETE.search(clause):
+                    attributes["completion"] = "not_completed"
+                cand = Candidate("procedure", p_label, start + p_start, start + p_end, attributes,
+                                 "standardized global procedure")
+                if not any(intersects(cand, existing) for existing in candidates):
+                    candidates.append(cand)
         if sum(item.kind == "procedure" for item in candidates) > 1:
             for item in candidates:
                 for key in ("site", "laterality", "reported_outcome"):

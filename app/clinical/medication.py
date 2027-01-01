@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import string
 from decimal import Decimal
@@ -30,6 +31,7 @@ BRANDS = {
     "texakind": "tranexamic acid", "pause": "tranexamic acid", "glycomet": "metformin",
     "mixtard": "insulin", "stamlo": "amlodipine", "telma": "telmisartan",
     "stemetil": "prochlorperazine", "montair": "montelukast",
+    "metamizole": "metamizole", "novalgin": "metamizole", "analgin": "metamizole",
 }
 GENERIC_ALIASES = {
     "paracetamol": "acetaminophen", "salbutamol": "albuterol",
@@ -39,9 +41,14 @@ GENERIC_ALIASES = {
     "glyceryl trinitrate": "nitroglycerin", "gtn": "nitroglycerin",
     "tranexamic": "tranexamic acid", "txa": "tranexamic acid",
     "pralidoxime": "pralidoxime", "pam": "pralidoxime",
+    "pethidine": "meperidine", "glibenclamide": "glyburide", "dipyrone": "metamizole",
     "asv": "antivenom", "anti snake venom": "antivenom",
     "tetanus toxoid": "tetanus toxoid", "ors": "oral rehydration salts",
 }
+_ENGLISH_NON_DRUGS = frozenset({
+    "alli", "baza", "ella", "gain", "muse", "need", "pain", "read", "rest", "rid",
+    "safe", "save", "site", "test", "time", "today", "well", "your",
+})
 CONTEXTUAL_TERMS = {"water", "air", "oxygen", "glucose", "sodium", "potassium", "calcium", "magnesium",
                     "iron", "saline", "alcohol", "blood", "sugar", "buffer", "salt", "ice", "heparin lock"}
 TOKEN = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
@@ -80,17 +87,58 @@ DOSE_ALTERNATIVE = re.compile(rf"(?<![\w.]){QUANTITY}\s*(?:or\b|to\b|[-–](?=\s
 
 
 @lru_cache(maxsize=1)
+def global_drug_catalog() -> tuple[frozenset[str], frozenset[str], dict[str, str], dict[str, tuple[str, ...]]]:
+    """Load global generic drugs, brand names, international INN/BAN synonyms, and reference dosage profiles."""
+    path = Path(__file__).resolve().parents[2] / "config" / "global-medications.json"
+    if not path.is_file():
+        return frozenset(), frozenset(), {}, {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    generics = frozenset(
+        g for g in payload.get("generics", ())
+        if isinstance(g, str) and len(g) >= 4 and g not in _ENGLISH_NON_DRUGS and g not in CONTEXTUAL_TERMS
+    )
+    brands = frozenset(
+        b for b in payload.get("brands", ())
+        if isinstance(b, str) and len(b) >= 4 and b not in _ENGLISH_NON_DRUGS and b not in CONTEXTUAL_TERMS
+    )
+    synonyms = {
+        k: v for k, v in (payload.get("synonyms") or {}).items()
+        if isinstance(k, str) and isinstance(v, str) and len(k) >= 4 and k not in _ENGLISH_NON_DRUGS
+    }
+    dosages = {
+        k: tuple(v) for k, v in (payload.get("dosage_examples") or {}).items()
+        if isinstance(k, str) and isinstance(v, list)
+    }
+    return generics, brands, synonyms, dosages
+
+
+@lru_cache(maxsize=1)
 def ingredient_names() -> frozenset[str]:
     path = Path(__file__).resolve().parents[2] / "config" / "rxnorm-ingredients.txt"
     names = path.read_text(encoding="utf-8").splitlines()
-    return frozenset(line for line in names if line and not line.startswith("#")).union(BRANDS, GENERIC_ALIASES)
+    base = {line for line in names if line and not line.startswith("#")}
+    generics, brands, synonyms, _ = global_drug_catalog()
+    return frozenset(base | generics | brands | synonyms.keys() | BRANDS.keys() | GENERIC_ALIASES.keys())
+
+
+def common_dosages(name: str) -> tuple[str, ...]:
+    """Return reference real-world dosage/strength profiles from NLM RxNav/RxTerms."""
+    key = name.casefold().strip()
+    _, _, synonyms, dosages = global_drug_catalog()
+    canonical = BRANDS.get(key, GENERIC_ALIASES.get(key, synonyms.get(key, key)))
+    return dosages.get(canonical) or dosages.get(key) or ()
 
 
 def identity(name: str) -> dict:
     key = name.casefold()
-    concept = BRANDS.get(key, GENERIC_ALIASES.get(key, key))
-    method = ("RxNorm brand relationship" if key in BRANDS else "RxNorm generic spelling" if key in GENERIC_ALIASES
-              else "RxNorm ingredient" if key in ingredient_names() else "unresolved model span")
+    _, brands, synonyms, _ = global_drug_catalog()
+    concept = BRANDS.get(key, GENERIC_ALIASES.get(key, synonyms.get(key, key)))
+    method = (
+        "RxNorm brand relationship" if (key in BRANDS or (key in brands and key not in GENERIC_ALIASES))
+        else "RxNorm generic spelling" if (key in GENERIC_ALIASES or key in synonyms)
+        else "RxNorm ingredient" if key in ingredient_names()
+        else "unresolved model span"
+    )
     return {"original": name, "candidate": concept if method != "unresolved model span" else None,
             "method": method}
 
