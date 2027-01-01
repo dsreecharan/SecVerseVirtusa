@@ -102,38 +102,99 @@ def vital_value(event: dict, captured_at: str | None = None) -> str:
     return f"{value} ({time})"
 
 
-def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated_at: str) -> bool:
-    page = Canvas(str(path), pagesize=A4)
-    page.setTitle("Prehospital Clinical Handover Report")
-    width, height = A4
-    margin = 39
-    usable = width - 2 * margin
-    page.setFillColor(NAVY)
-    page.rect(0, height - 109, width, 109, fill=1, stroke=0)
-    page.setFillColor(colors.HexColor("#93C5FD"))
-    page.setFont("Helvetica-Bold", 10)
-    page.drawString(margin, height - 32, "SECVERSE   /   FIELD-TO-RECORD")
-    page.setFillColor(colors.white)
-    page.setFont("Helvetica-Bold", 19)
-    page.drawString(margin, height - 61, "PREHOSPITAL CLINICAL HANDOVER REPORT")
-    page.setFont("Helvetica", 11)
-    page.drawString(margin, height - 85, f"EMS HANDOVER RECORD  |  {status}")
+def _short_clock(iso_or_clock: str | None) -> str:
+    """Format timestamps concisely as HH:MM (or DD Mon HH:MM) for rapid ED scanning."""
+    if not iso_or_clock:
+        return "—"
+    if len(iso_or_clock) <= 8:
+        return iso_or_clock
+    try:
+        dt = datetime.fromisoformat(iso_or_clock.replace("Z", "+00:00"))
+        return dt.astimezone().strftime("%d %b %H:%M")
+    except ValueError:
+        return iso_or_clock
 
-    normal = ParagraphStyle("Handover", fontName="Helvetica", fontSize=10, leading=14, textColor=NAVY,
+
+_NOISE_PATTERNS = re.compile(
+    r"^(?:confirm(?:ed|ing)?|read\s*back|pending|inform|and\s+(?:follow|from|firm)|if[,\s]*um|"
+    r"yes|no|okay|ok|skip|cancel|stop|start\s+new|close\s+encounter|they\s+are\s+pending)\b",
+    re.I,
+)
+
+
+def _is_chatter_event(event: dict) -> bool:
+    """Return True for verbatim ASR voice-command/filler fragments that carry no clinical facts."""
+    if event.get("documentation_quality") != "verbatim":
+        return False
+    if event.get("fields") or event.get("kind") in {"medication", "procedure", "vital", "device"}:
+        return False
+    text = (event.get("label") or event.get("text") or "").strip(" .,!?")
+    if not text:
+        return True
+    if _NOISE_PATTERNS.match(text):
+        return True
+    words = text.split()
+    return len(words) <= 2 and not event.get("entities")
+
+
+def _clean_incident_text(title: str, raw: str) -> str:
+    text = re.sub(rf"^{title}[\s:,.]+", "", raw.strip(), flags=re.I)
+    text = re.sub(r"^(?:the\s+location|location)\s+", "", text, flags=re.I)
+    return text[:1].upper() + text[1:] if text else raw
+
+
+def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated_at: str) -> bool:
+    """Render a concise, 10-second scannable one-page ED ambulance handover PDF."""
+    page = Canvas(str(path), pagesize=A4)
+    page.setTitle("Ambulance Handover")
+    width, height = A4
+    margin = 36
+    usable = width - 2 * margin
+    is_reviewed = status == "REVIEWED"
+
+    # Compact top banner (62pt) with clear verification status badge
+    page.setFillColor(NAVY)
+    page.rect(0, height - 62, width, 62, fill=1, stroke=0)
+    page.setFillColor(colors.white)
+    page.setFont("Helvetica-Bold", 16)
+    page.drawString(margin, height - 30, "AMBULANCE HANDOVER")
+    page.setFillColor(colors.HexColor("#93C5FD"))
+    page.setFont("Helvetica", 9)
+    patient = record["patient"]
+    meta_parts = [f"Patient {patient['id']}"]
+    if patient.get("age"):
+        meta_parts.append(f"Age {patient['age']}y")
+    if patient.get("provisional_identifier"):
+        meta_parts.append(f"ID {patient['provisional_identifier']}")
+    opened_short = _short_clock(record.get("started_at"))
+    closed_short = _short_clock(record.get("closed_at")) if record.get("closed_at") else "Open"
+    meta_parts.append(f"In {opened_short} -> Out {closed_short}")
+    page.drawString(margin, height - 47, "   •   ".join(meta_parts))
+
+    badge_text = "VERIFIED" if is_reviewed else "DRAFT — CHECK UNCONFIRMED"
+    badge_bg = TEAL if is_reviewed else AMBER
+    badge_w = page.stringWidth(badge_text, "Helvetica-Bold", 8.5) + 18
+    page.setFillColor(badge_bg)
+    page.roundRect(width - margin - badge_w, height - 43, badge_w, 20, 4, fill=1, stroke=0)
+    page.setFillColor(colors.white)
+    page.setFont("Helvetica-Bold", 8.5)
+    page.drawCentredString(width - margin - badge_w / 2, height - 36, badge_text)
+
+    normal = ParagraphStyle("Handover", fontName="Helvetica", fontSize=9.5, leading=13, textColor=NAVY,
                             splitLongWords=True)
-    small = ParagraphStyle("Meta", parent=normal, fontSize=9, leading=12, textColor=GRAY)
-    featured = ParagraphStyle("Intervention", parent=normal, leftIndent=9)
-    y = height - 130
+    small = ParagraphStyle("Meta", parent=normal, fontSize=8.5, leading=11.5, textColor=GRAY)
+    featured = ParagraphStyle("Intervention", parent=normal, leftIndent=8)
+    y = height - 78
     overflow = False
 
-    def write_paragraph(paragraph, minimum_y=78):
+    def write_paragraph(paragraph, minimum_y=64, gap=4):
         nonlocal y, overflow
         _, used = paragraph.wrap(usable, height)
         if y - used < minimum_y:
             overflow = True
             return False
         paragraph.drawOn(page, margin, y - used)
-        y -= used + 5
+        y -= used + gap
         return True
 
     def write(text, style=normal):
@@ -141,144 +202,201 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
 
     def heading(label, *, band=None, color=TEAL):
         nonlocal y, overflow
-        if y < 117:
+        if y < 92:
             overflow = True
             return False
-        y -= 12
+        y -= 10
         offset = 0
         if band:
-            offset = 9
+            offset = 8
             page.setFillColor(band)
-            page.rect(margin, y - 6, usable, 20, stroke=0, fill=1)
+            page.rect(margin, y - 5, usable, 17, stroke=0, fill=1)
             page.setFillColor(color)
-            page.rect(margin, y - 6, 3, 20, stroke=0, fill=1)
+            page.rect(margin, y - 5, 3, 17, stroke=0, fill=1)
         page.setFillColor(color)
-        page.setFont("Helvetica-Bold", 10)
-        page.drawString(margin + offset, y, label.upper())
-        y -= 12 if band else 8
+        page.setFont("Helvetica-Bold", 9)
+        page.drawString(margin + offset, y - 1, label.upper())
+        y -= 11 if band else 7
         return True
-
-    patient = record["patient"]
-    write(f"Patient {patient['id']}   |   Encounter {record['id']}")
-    demographics = []
-    if patient.get("provisional_identifier"):
-        demographics.append(f"Provisional ID {patient['provisional_identifier']}")
-    if patient.get("age"):
-        demographics.append(f"Reported age {patient['age']} years")
-    if demographics:
-        write("   /   ".join(demographics), small)
-    closed = record["closed_at"] or "Open"
-    write(f"Documentation opened {record['started_at']}  /  Closed {closed}", small)
 
     capture_times = utterance_capture_times(record)
     events = [event for event in record["events"] if event["verification"] not in {"rejected", "superseded", "deleted"}]
     pending = [event for event in events if event["verification"] in PENDING]
     confirmed = [event for event in events if event["verification"] == "confirmed"]
     interventions = completed_interventions(confirmed)
-    # Give each list space on the one-page handover. The supplement repeats both lists in full.
-    for kind, title in INTERVENTION_HEADINGS.items():
-        rows = sorted(interventions[kind], key=timeline_order)
-        if not heading(title, band=INTERVENTION_BAND):
-            break
-        if not rows:
-            write("None confirmed.", small)
-            continue
-        floor = max(97, y - 102)
-        for index, event in enumerate(rows):
-            line = intervention_markup(event, capture_times.get(event.get("utterance_id")))
-            if not write_paragraph(Paragraph("•  " + line, featured), floor):
-                write(f"{len(rows) - index} more listed in the detailed supplement.", small)
-                break
-    review_interventions = [event for event in events if event["kind"] in INTERVENTION_HEADINGS and requires_review(event)]
-    if review_interventions and heading("Interventions to verify", band=REVIEW_BAND, color=AMBER):
-        count = len(review_interventions)
-        review_label = "1 entry remains" if count == 1 else f"{count} entries remain"
-        write(f"{review_label} under review. See the encounter timeline for details.", featured)
-    device = [event for event in events if event["kind"] == "device"]
-    observations = [event for event in confirmed if event["kind"] in {"finding", "observation"}
-                    and not event["fields"].get("category") and event["assertion"] != "historical"]
+
+    # 1. Incident & Allergies (concise first-glance triage facts)
     background = (
         ("Incident", [item for item in confirmed if item["fields"].get("category") == "incident"]),
         ("Pickup", [item for item in confirmed if item["fields"].get("category") == "pickup"]),
+        ("Allergies", [item for item in confirmed if item["fields"].get("category") == "allergies"]),
         ("History", [item for item in confirmed if item["fields"].get("category") == "history"
                      or item["assertion"] == "historical"]),
-        ("Allergies", [item for item in confirmed if item["fields"].get("category") == "allergies"]),
     )
-    if any(items for _, items in background) and heading("Incident, history and allergies"):
+    if any(items for _, items in background) and heading("1. Incident & Allergies"):
         for title, items in background:
             if items:
-                statement = items[-1]["text"]
-                statement = re.sub(rf"^{title}[\s:,.]+", "", statement, flags=re.I)
-                write(f"{title}  " + (statement[:185] + "..." if len(statement) > 185 else statement), small)
-                overflow |= len(items) > 1 or len(statement) > 185
-    heading("Presenting condition and latest assessment")
-    if observations:
-        beginning = describe(observations[0])
-        write("Initial  " + (beginning[:270] + "..." if len(beginning) > 270 else beginning))
-        overflow |= len(beginning) > 270
-        if len(observations) > 1:
-            latest = describe(observations[-1])
-            write("Latest  " + (latest[:270] + "..." if len(latest) > 270 else latest))
-            overflow |= len(latest) > 270
-    else:
-        write("No assessment has been verified.")
-    heading("Verification and unresolved information")
-    write(f"{len(confirmed)} verified   /   {len(pending)} awaiting review   /   {len(device)} telemetry readings")
-    unresolved = Counter(field.replace("_", " ") for event in pending for field in event["unresolved"])
-    if unresolved:
-        write("Missing fields  " + ", ".join(f"{field} ({count})" for field, count in sorted(unresolved.items())))
+                statement = _clean_incident_text(title, items[-1]["text"])
+                clipped = statement[:160] + "..." if len(statement) > 160 else statement
+                write_paragraph(Paragraph(f"<b>{escape(title)}:</b> {escape(clipped)}", normal), gap=3)
+                overflow |= len(items) > 1 or len(statement) > 160
+
+    # 2. Clinical Findings (structured findings first; excludes ASR voice-command chatter)
+    clinical_findings = [
+        event for event in confirmed
+        if event["kind"] in {"finding", "observation"}
+        and not event["fields"].get("category")
+        and event["assertion"] != "historical"
+        and not _is_chatter_event(event)
+    ]
+    clinical_findings.sort(key=lambda e: (0 if e["kind"] == "finding" else 1, timeline_order(e)))
+    if clinical_findings and heading("2. Key Findings"):
+        for event in clinical_findings[:4]:
+            tag = ""
+            if event["assertion"] == "negated":
+                tag = " <b>[NONE / DENIED]</b>"
+            elif event["assertion"] in {"uncertain", "unknown"}:
+                tag = " [Uncertain]"
+            summary_txt = describe(event)
+            write_paragraph(Paragraph(f"• {escape(summary_txt)}{tag}", featured), gap=2.5)
+        if len(clinical_findings) > 4:
+            overflow = True
+
+    # 3. Vitals Snapshot (compact 2-column grid — Initial -> Latest, no duplicate timestamps)
+    device = [event for event in events if event["kind"] == "device"]
+    spoken_vitals = [event for event in confirmed if event["kind"] == "vital"]
+    vital_entries: list[tuple[str, str]] = []
+    seen_labels: set[str] = set()
+    for source, readings in (("Doc", spoken_vitals), ("Mon", device)):
+        grouped: dict[str, list[dict]] = {}
+        for event in readings:
+            grouped.setdefault(event["label"], []).append(event)
+        for measurement, samples in grouped.items():
+            valid = [item for item in samples if item["fields"].get("value") is not None]
+            if not valid:
+                continue
+            if source == "Doc":
+                known = [item for item in valid if item.get("clinical_time")]
+                valid = sorted(known, key=timeline_order) if len(known) == len(valid) else valid
+            first_v = str(valid[0]["fields"]["value"])
+            last_v = str(valid[-1]["fields"]["value"])
+            unit = valid[-1]["fields"].get("unit", "")
+            if unit == "beats per minute":
+                unit = "bpm"
+            elif unit == "breaths/min":
+                unit = "/min"
+            val_text = f"{first_v} {unit}".strip() if first_v == last_v else f"{first_v} -> {last_v} {unit}".strip()
+            short_name = measurement.replace("Blood Pressure", "BP").replace("Blood pressure", "BP") \
+                .replace("Heart Rate", "HR").replace("Heart rate", "HR") \
+                .replace("Respiratory rate", "RR").replace("Temperature", "Temp").replace("Blood glucose", "Glucose")
+            key = short_name.lower()
+            if key in seen_labels:
+                short_name = f"{short_name} ({source})"
+            seen_labels.add(key)
+            vital_entries.append((short_name, val_text))
+
+    if vital_entries and heading("3. Vitals (First -> Latest)"):
+        col_w = usable / 2
+        row_h = 15
+        for idx in range(0, len(vital_entries), 2):
+            if y - row_h < 68:
+                overflow = True
+                break
+            for col in range(2):
+                if idx + col < len(vital_entries):
+                    vname, vval = vital_entries[idx + col]
+                    x = margin + col * col_w
+                    page.setFillColor(GRAY)
+                    page.setFont("Helvetica-Bold", 8.5)
+                    page.drawString(x, y - 10, f"{vname}:")
+                    offset_x = page.stringWidth(f"{vname}: ", "Helvetica-Bold", 8.5)
+                    page.setFillColor(NAVY)
+                    page.setFont("Helvetica-Bold", 9.5)
+                    page.drawString(x + offset_x, y - 10, vval)
+            y -= row_h
+        y -= 3
+
+    # 4. Medications & Procedures (only show sections with data; keep exact markup format)
+    has_meds = bool(interventions["medication"])
+    has_procs = bool(interventions["procedure"])
+    if (has_meds or has_procs) and heading("4. Treatments Given", band=INTERVENTION_BAND):
+        for kind in ("medication", "procedure"):
+            rows = sorted(interventions[kind], key=timeline_order)
+            floor = max(72, y - 90)
+            for index, event in enumerate(rows):
+                line = intervention_markup(event, capture_times.get(event.get("utterance_id")))
+                if not write_paragraph(Paragraph("•  " + line, featured), floor):
+                    write(f"{len(rows) - index} more listed in supplement.pdf.", small)
+                    break
+    elif not has_meds and not has_procs:
+        if heading("4. Treatments Given"):
+            write("None confirmed on scene.", small)
+
+    # Unconfirmed interventions — list actual pending items clearly so ER staff know what to verify
+    review_interventions = [
+        event for event in events
+        if event["kind"] in INTERVENTION_HEADINGS and requires_review(event)
+    ]
+    if review_interventions and heading("Verify Pending Interventions", band=REVIEW_BAND, color=AMBER):
+        for event in review_interventions[:4]:
+            write_paragraph(Paragraph("•  " + escape(describe(event)), featured), gap=2.5)
+        if len(review_interventions) > 4:
+            write(f"+ {len(review_interventions) - 4} more unconfirmed in supplement.pdf.", small)
+            overflow = True
+
+    # 5. Reactions / Reassessments / Clinical Timeline (filtered of voice noise)
     reassessments = [item for item in confirmed if any(
         rel["type"] in {"reassesses", "reportedly_associated_with"} for rel in item.get("relationships", []))]
     reactions = [item for item in events if item["fields"].get("category") == "reaction"]
     course = reassessments[-1:] + reactions[-2:]
-    if course and heading("Changes and reported concerns"):
+    if course and heading("Clinical Changes"):
         for event in course:
             write(event_line(event, capture_times.get(event.get("utterance_id"))), small)
         overflow |= len(reassessments) > 1 or len(reactions) > 2
-    if (device or any(event["kind"] == "vital" for event in confirmed)) and heading("Initial and latest measurements"):
-        spoken = [event for event in confirmed if event["kind"] == "vital"]
-        for source, readings in (("Documented", spoken), ("TELEMETRY", device)):
-            labels = {}
-            for event in readings:
-                labels.setdefault(event["label"], []).append(event)
-            for measurement, samples in labels.items():
-                valid = [item for item in samples if item["fields"].get("value") is not None]
-                if source == "Documented":
-                    known = [item for item in valid if item.get("clinical_time")]
-                    valid = sorted(known, key=timeline_order) if len(known) == len(valid) else valid
-                reading = (f"Initial {vital_value(valid[0], capture_times.get(valid[0].get('utterance_id')))}"
-                           if valid else "No valid reading")
-                if len(valid) > 1:
-                    reading += f"  /  Latest {vital_value(valid[-1], capture_times.get(valid[-1].get('utterance_id')))}"
-                if samples[-1]["fields"].get("value") is None:
-                    reading += "  /  Most recent sample unavailable"
-                if not write(f"{source}  |  {measurement}  |  {reading}", small):
-                    overflow = True
+
     already_listed = {item["id"] for group in interventions.values() for item in group}
     already_listed.update(item["id"] for item in course)
+    already_listed.update(item["id"] for item in clinical_findings[:4])
     timeline = [
         event for event in sorted(events, key=timeline_order)
-        if event["kind"] != "device" and event["id"] not in already_listed
+        if event["kind"] != "device"
+        and event["id"] not in already_listed
+        and not _is_chatter_event(event)
         and not (event["verification"] == "confirmed" and event["fields"].get("category") in {
             "demographics", "incident", "history", "allergies", "pickup"
         })
     ]
-    if timeline and heading("Encounter timeline"):
-        for event in timeline:
-            if not write(event_line(event, capture_times.get(event.get("utterance_id")))):
+    if timeline and heading("5. Other Recorded Events"):
+        for event in timeline[:5]:
+            t_clock = clinical_clock(event, capture_times.get(event.get("utterance_id")), local=True)
+            t_short = t_clock.split(" (")[0]
+            if not write(f"{t_short}  •  {describe(event)}", small):
                 break
-    if len(device) > 2:
-        overflow = True
+        if len(timeline) > 5:
+            overflow = True
+
+    if len(device) > 2 or pending:
+        overflow |= len(device) > 2
+    unresolved = Counter(field.replace("_", " ") for event in pending for field in event["unresolved"])
+    if (pending or unresolved) and y > 82:
+        bits = []
+        if pending:
+            bits.append(f"{len(pending)} pending review")
+        if unresolved:
+            bits.append("missing: " + ", ".join(f"{k} ({v})" for k, v in sorted(unresolved.items())))
+        write("Note: " + " • ".join(bits), small)
+
     if overflow:
         page.setFillColor(AMBER)
-        page.setFont("Helvetica-Bold", 10)
-        page.drawString(margin, 62, "See the detailed supplement for the complete encounter timeline.")
-    page.setStrokeColor(colors.HexColor("#C6D1D9"))
-    page.line(margin, 50, width - margin, 50)
+        page.setFont("Helvetica-Bold", 8.5)
+        page.drawString(margin, 52, "Full timeline & raw telemetry in supplement.pdf")
+
+    page.setStrokeColor(colors.HexColor("#CBD5E1"))
+    page.line(margin, 42, width - margin, 42)
     page.setFillColor(GRAY)
     page.setFont("Helvetica", 8)
-    page.drawString(margin, 35, f"Report {report_id}   |   Generated {generated_at}")
-    page.drawRightString(width - margin, 21, "1 / 1")
+    page.drawString(margin, 28, f"Case {report_id[:8]}   •   Generated {_short_clock(generated_at)}")
+    page.drawRightString(width - margin, 28, "Page 1 / 1")
     page.save()
     return overflow
 
