@@ -113,6 +113,82 @@ def test_indian_ems_medications_vitals_procedures_and_slips(ems):
     assert parse_intent("Close the patient chart please") == "close"
 
 
+def test_dolo_unknown_medications_emergency_allergies_and_rural_butler_english():
+    from app.encounters import describe
+
+    # 1. "Dolo" misheard as "dollar" + display preserves brand + ingredient
+    fixed_dollar = normalize_ems_transcript("dollar 500 mg given orally.")
+    assert fixed_dollar == "Dolo 500 mg given orally."
+    ev_dollar, = extract_events(fixed_dollar, [])
+    assert ev_dollar["medication_identity"]["original"].casefold() == "dolo"
+    assert ev_dollar["medication_identity"]["candidate"] == "acetaminophen"
+    assert "Dolo (acetaminophen), 500 mg" in describe(ev_dollar)
+
+    dolo_words = normalize_ems_transcript("Dolo six fifty tablet given.")
+    ev_words, = extract_events(dolo_words, [])
+    assert ev_words["fields"]["dose"] == "650"
+
+    for phrase, concept in (
+        ("Crocin 500 mg given orally.", "acetaminophen"),
+        ("Combiflam 400 mg given by mouth.", "ibuprofen"),
+        ("Augmentin 625 mg given orally.", "amoxicillin"),
+        ("Monocef 1 g pushed IV.", "ceftriaxone"),
+        ("Azithral 500 mg given by mouth.", "azithromycin"),
+    ):
+        ev, = extract_events(phrase, [])
+        assert ev["kind"] == "medication"
+        assert ev["medication_identity"]["candidate"] == concept
+
+    # 2. Unknown medications in all word orders stay cleanly structured with "medication identity" flagged
+    for unknown_phrase, expected_name in (
+        ("Gave 500 mg of Zynol orally.", "Zynol"),
+        ("Gave Zynol 500 mg orally.", "Zynol"),
+        ("Xylorid 20 mg IV given.", "Xylorid"),
+        ("Injection Panex given IV.", "Panex"),
+    ):
+        u_ev, = extract_events(unknown_phrase, [])
+        assert u_ev["kind"] == "medication", f"Failed unknown med for {unknown_phrase!r}: {u_ev}"
+        assert u_ev["label"] == expected_name
+        assert u_ev["medication_identity"]["candidate"] is None
+        assert "medication identity" in u_ev["unresolved"]
+
+    # 3. Emergency allergies & Butler English negations
+    allergy_pen, = extract_events("Patient is allergic to penicillin causing anaphylaxis.", [])
+    assert allergy_pen["fields"]["category"] == "allergies"
+    assert allergy_pen["fields"]["allergen"].lower() == "penicillin"
+    assert allergy_pen["fields"]["reaction_type"] == "anaphylaxis"
+
+    allergy_sulfa, = extract_events("Allergy for sulfa with rash and swelling.", [])
+    assert allergy_sulfa["fields"]["category"] == "allergies"
+    assert allergy_sulfa["fields"]["allergen"].lower() == "sulfa"
+    assert allergy_sulfa["fields"]["reaction_type"] == "rash"
+
+    no_any, = extract_events(normalize_ems_transcript("Patient has no any allergies."), [])
+    assert no_any["fields"]["category"] == "allergies" and no_any["assertion"] == "negated"
+
+    nkda, = extract_events(normalize_ems_transcript("NKDA."), [])
+    assert nkda["fields"]["category"] == "allergies" and nkda["assertion"] == "negated"
+
+    # 4. Rural / Butler English conditions & accident incidents
+    acc, = extract_events("accident", [])
+    assert acc["label"] == "Incident" and acc["fields"]["category"] == "incident"
+
+    fits, = extract_events(normalize_ems_transcript("Patient is getting fits."), [])
+    assert fits["kind"] == "finding" and fits["label"] == "seizure"
+
+    multi = extract_events(normalize_ems_transcript("Patient has giddiness and loose motions."), [])
+    assert {e["label"] for e in multi} >= {"giddiness", "diarrhea"}
+
+    bite_events = extract_events(normalize_ems_transcript("Patient has snake bite and blood vomiting."), [])
+    assert {e["label"] for e in bite_events} >= {"snakebite", "hematemesis"}
+
+    op, = extract_events("OP poisoning suspected.", [])
+    assert op["kind"] == "finding" and op["assertion"] == "uncertain"
+
+    shock, = extract_events(normalize_ems_transcript("Current shock occurred."), [])
+    assert shock["kind"] == "finding" and shock["label"] == "electric shock"
+
+
 def test_indian_worst_case_acoustic_and_accent_pipeline(tmp_path):
     settings = replace(Settings.local(), data=tmp_path, execution_mode="both", asr_device="auto")
     if not (settings.models / "asr" / "whisper-large-v3-turbo" / "model.bin").is_file():

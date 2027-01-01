@@ -23,14 +23,20 @@ VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 CLINICAL_HOTWORDS = (
     "SecVerse, Hey SecVerse, Close encounter, Confirm close, Confirm all, Correct the entry, "
     "Read back pending entries, Tourniquet, Midazolam, "
-    "Aspirin, Epinephrine, Morphine, Fentanyl, Ondansetron, Salbutamol, Albuterol, Diphenhydramine, "
-    "Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, Dextrose, Oxygen, Pain score, "
-    "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous, "
-    "Adrenaline, Lignocaine, Venflon, GRBS, SpO2, BP 120 by 80."
+    "Dolo 500, Dolo 650, Crocin, Calpol, Combiflam, Meftal, Pantop, Pan 40, Pantocid, Rantac, Emeset, "
+    "Augmentin, Azithral, Monocef, Taxim, Lasix, Avil, Asthalin, Deriphyllin, Sorbitrate, Ecosprin, Clopidogrel, "
+    "Efcorlin, Decadron, Aspirin, Epinephrine, Adrenaline, Noradrenaline, Morphine, Fentanyl, Ondansetron, "
+    "Salbutamol, Albuterol, Diphenhydramine, Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, "
+    "Lignocaine, Atropine, Amiodarone, Dextrose, Oxygen, Venflon, GRBS, SpO2, BP 120 by 80, "
+    "Penicillin allergy, Sulfa allergy, Anaphylaxis, Seizure, Fits, Giddiness, Snakebite, Poisoning, "
+    "Road traffic accident, Pain score, Glasgow Coma Scale, blood glucose, "
+    "milligrams per deciliter, millimeters of mercury, micrograms, by mouth, orally, intravenous."
 )
 CLINICAL_PROMPT = (
-    "Hey SecVerse. Emergency medical clinical dictation with clear punctuation, "
-    "vital signs like 120/80 mmHg, SpO2 98%, medications, and concise voice commands."
+    "Hey SecVerse. Emergency medical clinical dictation from an Indian ambulance responder with "
+    "medications like Dolo 500 mg, Dolo 650 mg, Crocin, Emeset, Augmentin, Epinephrine, Atropine, "
+    "vital signs like 120/80 mmHg, SpO2 98%, allergies like penicillin or no known allergies, "
+    "conditions like fits, giddiness, chest pain, snakebite, poisoning, road traffic accident, and voice commands."
 )
 _HALLUCINATION_RE = re.compile(
     r"^(?:thanks?(?:\s+you)?\s+for\s+watching[.!]*|thank\s+you[.!]*|subscribe[.!]*|subtitles?\s+by.*|bye[.!]*|[.\s,!?\-]+)$",

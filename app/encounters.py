@@ -167,16 +167,21 @@ def describe(event: dict) -> str:
     if event["kind"] == "observation" or (event["kind"] == "finding" and event["assertion"] == "negated"):
         return event["text"].rstrip(".") + "."
     fields = event["fields"]
+    head = event["label"]
     if event["kind"] == "medication":
         attributes = ", ".join(medication_details(event))
+        ident = event.get("medication_identity") or {}
+        orig = (ident.get("original") or "").strip()
+        if orig and orig.casefold() != head.casefold() and ident.get("method") == "RxNorm brand relationship":
+            head = f"{orig} ({head})"
     elif event["kind"] == "vital":
         attributes = " ".join(str(fields[key]) for key in ("value", "unit") if key in fields)
     else:
         attributes = ", ".join(str(fields[key]) for key in ("severity", "change", "site", "laterality", "completion")
-                               if key in fields and str(fields[key]).casefold() not in event["label"].casefold())
+                               if key in fields and str(fields[key]).casefold() not in head.casefold())
     detail = f", {attributes}" if attributes else ""
     missing = f" Missing: {', '.join(event['unresolved']).replace('_', ' ')}." if event["unresolved"] else ""
-    return f"{event['label']}{detail}. {status.capitalize()}.{missing}"
+    return f"{head}{detail}. {status.capitalize()}.{missing}"
 
 
 def medication_details(event: dict, *, compact: bool = False) -> list[str]:

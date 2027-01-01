@@ -73,11 +73,19 @@ PAIN = re.compile(rf"\b(?:(?P<severity>{SEVERITY}) )?"
                   rf"(?:(?:(?P<side>{SIDE}) )?(?P<site>{SITE}|abdominal) pain|"
                   rf"pain (?:in|at|of|around) (?:(?:the|his|her|their) )?(?:(?P<side_after>{SIDE}) )?(?P<site_after>{SITE}))\b",
                   re.I)
-FINDINGS = re.compile(r"\b(?:dizziness|nausea|headache|confusion|bleeding(?!\s+control\b)|wheezing|swelling|"
-                      r"shortness of breath|breathing (?:is |was )?(?:easier|difficult|worse)|"
-                      r"asthma|fracture|unresponsive|responsive|unconscious|conscious|laceration|abrasion|"
-                      r"cyanosis|diaphoresis|hemorrhage(?!\s+control\b)|haemorrhage(?!\s+control\b)|hypoxia|tachycardia|bradycardia|"
-                      r"hypotension|seizure|syncope|altered mental status|stridor|respiratory distress)\b", re.I)
+FINDINGS = re.compile(r"\b(?:dizziness|giddiness|vertigo|nausea|vomiting|hematemesis|diarrhea|dehydration|"
+                      r"headache|confusion|agitation|bleeding(?!\s+control\b)|wheezing|swelling|rash|hives|urticaria|"
+                      r"anaphylaxis|angioedema|shortness of breath|breathing (?:is |was )?(?:easier|difficult|worse)|"
+                      r"choking|suffocation|asthma|fracture|dislocation|sprain|head injury|polytrauma|crush injury|"
+                      r"burns?|electric shock|electrocution|drowning|heat stroke|hypothermia|"
+                      r"poisoning|pesticide ingestion|op poisoning|overdose|snakebite|dog bite|scorpion sting|bee sting|insect bite|"
+                      r"cardiac arrest|heart attack|myocardial infarction|stroke|paralysis|facial droop|slurred speech|"
+                      r"palpitations|hypoglycemia|hyperglycemia|sepsis|septic shock|eclampsia|postpartum hemorrhage|labor pains|"
+                      r"fever|high fever|chills|epistaxis|hemoptysis|melena|hematuria|abdominal pain|stomach pain|"
+                      r"unresponsive|responsive|unconscious|conscious|fainting|laceration|abrasion|"
+                      r"cyanosis|diaphoresis|pallor|hemorrhage(?!\s+control\b)|haemorrhage(?!\s+control\b)|"
+                      r"hypoxia|tachycardia|bradycardia|hypotension|hypertension|seizure|convulsions|fits|"
+                      r"syncope|altered mental status|stridor|respiratory distress)\b", re.I)
 VITAL_RULES = {
     "Blood Pressure": (r"blood pressure|B\.?P\.?", r"mm\s*Hg|millimet(?:er|re)s? of mercury"),
     "Heart Rate": (r"heart rate|pulse", r"bpm|beats per minute"),
@@ -358,34 +366,98 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
     return sorted(candidates, key=lambda candidate: (candidate.start, candidate.end))
 
 
+_UNKNOWN_DRUG_STOPWORDS = CONTEXTUAL_TERMS | {
+    "by", "medication", "medicine", "drug", "drugs", "fluid", "fluids", "tablet", "tablets",
+    "tab", "capsule", "capsules", "injection", "injections", "inj", "syrup", "drops",
+    "patient", "no", "not", "or", "and", "the", "a", "an", "to", "for", "with", "via",
+    "given", "gave", "administered", "received", "pushed", "infused", "bolused", "delivered",
+    "taken", "took", "started", "orally", "intravenously", "intramuscularly", "blood",
+    "pressure", "heart", "rate", "pain", "oxygen", "splint", "collar", "dressing",
+}
+
+
+def _valid_unknown_drug_token(token_text: str, clause: str) -> bool:
+    low = token_text.casefold()
+    if len(low) < 3 or low in _UNKNOWN_DRUG_STOPWORDS:
+        return False
+    if normalize_route(token_text) or VITAL_MARKER.fullmatch(token_text) or FINDINGS.fullmatch(token_text):
+        return False
+    if any(rule.fullmatch(token_text) for rule in PROCEDURE_RULES.values()):
+        return False
+    return True
+
+
 def unrecognized_medication(clause: str, start: int) -> Candidate | None:
     doses = list(DOSE.finditer(clause))
-    if len(doses) != 1:
-        return None
-    dose = doses[0]
-    if not re.search(r"\b(?:gave|given|administered|received|pushed|infused|bolused|delivered)\s+$", clause[:dose.start()], re.I):
-        return None
-    name = DOSE_NAME.match(clause[dose.end():])
-    if not name or name["name"].casefold() in CONTEXTUAL_TERMS | {
-        "by", "medication", "medicine", "drug", "fluid"
-    }:
-        return None
-    if normalize_route(name["name"]):
-        return None
-    tail = clause[dose.end() + name.end():].strip(" ,.")
-    if tail and not normalize_route(tail):
-        return None
-    lower, upper = name.span("name")
-    return Candidate("medication", name["name"], start + dose.end() + lower, start + dose.end() + upper,
-                     method="unrecognized name in administration")
+    if len(doses) == 1:
+        dose = doses[0]
+        # 1) Verb + Dose + [of] + UnknownName (e.g. "Gave 500 mg of Zynol orally")
+        if re.search(r"\b(?:gave|given|administered|received|pushed|infused|bolused|delivered)\s+$", clause[:dose.start()], re.I):
+            name = DOSE_NAME.match(clause[dose.end():])
+            if name and _valid_unknown_drug_token(name["name"], clause):
+                tail = clause[dose.end() + name.end():].strip(" ,.")
+                if not tail or normalize_route(tail):
+                    lower, upper = name.span("name")
+                    return Candidate("medication", name["name"], start + dose.end() + lower, start + dose.end() + upper,
+                                     method="unrecognized name in administration")
+        # 2) UnknownName + Dose (e.g. "Gave Augmentin 625 mg orally", "Zynol 20 mg IV given", "Tablet Xyzac 250 mg")
+        prefix = clause[:dose.start()]
+        before = re.search(
+            r"(?:^|\b(?:gave|give|given|administered|received|pushed|infused|bolused|delivered|took|taken|started|"
+            r"tablet|tablets|tab|capsule|cap|injection|inj|syrup|drug)\s+(?:of\s+)?)"
+            r"(?P<name>[A-Za-z][A-Za-z-]{2,79})\s*$",
+            prefix,
+            re.I,
+        )
+        if before and _valid_unknown_drug_token(before["name"], clause):
+            has_cue = bool(MEDICATION_CUES.search(clause) or re.search(
+                r"\b(?:tablet|tablets|tab|capsule|cap|injection|inj|syrup)\b", clause, re.I
+            ) or re.search(r"\b(?:iv|im|io|orally|by mouth|sublingual|intranasal)\b", clause[dose.end():], re.I))
+            if has_cue:
+                lower, upper = before.span("name")
+                return Candidate("medication", before["name"], start + lower, start + upper,
+                                 method="unrecognized name in administration")
+    elif not doses and (MEDICATION_CUES.search(clause) or re.search(
+            r"\b(?:tablet|tablets|tab|capsule|cap|injection|inj|syrup)\b", clause, re.I)):
+        # 3) Explicit medication form + UnknownName without dose (e.g. "Injection Xylorid given IV")
+        form_match = re.search(
+            r"\b(?:tablet|tablets|tab|capsule|cap|injection|inj|syrup)\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z-]{2,79})\b",
+            clause,
+            re.I,
+        )
+        if form_match and _valid_unknown_drug_token(form_match["name"], clause):
+            lower, upper = form_match.span("name")
+            return Candidate("medication", form_match["name"], start + lower, start + upper,
+                             method="unrecognized name in administration")
+    return None
+
+
+ALLERGEN_PATTERN = re.compile(
+    r"\b(?:allergic\s+to|allerg(?:y|ies)\s+(?:to|for|of)|anaphylaxis\s+(?:to|from|after)|"
+    r"reaction\s+(?:to|from|after))\s+(?P<allergen>[A-Za-z0-9][A-Za-z0-9\s-]{1,40}?)"
+    r"(?=$|[,.!;]|\s+(?:causing|with|resulting|and\b|or\b|hives|rash|swelling|anaphylaxis))",
+    re.I,
+)
+ALLERGY_REACTION = re.compile(r"\b(anaphylaxis|hives|urticaria|angioedema|swelling|rash|wheezing|stridor)\b", re.I)
 
 
 def observation_fields(clause: str) -> tuple[str | None, dict]:
-    if re.search(r"\ballerg(?:y|ies|ic)\b", clause, re.I):
-        return "Allergies", {"category": "allergies"}
+    if re.search(r"\b(?:allerg(?:y|ies|ic)|anaphylaxis\s+(?:to|from|after)|n\.?k\.?d\.?a\.?|n\.?k\.?a\.?)\b", clause, re.I):
+        fields: dict[str, str] = {"category": "allergies"}
+        if not NEGATION.search(clause):
+            if match := ALLERGEN_PATTERN.search(clause):
+                fields["allergen"] = match["allergen"].strip(" ,.")
+            if react := ALLERGY_REACTION.search(clause):
+                fields["reaction_type"] = react[1].lower()
+        return "Allergies", fields
     if re.search(r"\b(?:suspected (?:reaction|complication)|possible (?:reaction|complication)|adverse reaction)\b", clause, re.I):
         return "Reported reaction", {"category": "reaction"}
-    if re.search(r"\b(?:incident|collision|fell from|fell off|fell on|tripped|slipped|fell while|fall at)\b", clause, re.I):
+    if re.search(
+        r"\b(?:incident|accident|road traffic accident|rta|collision|crash|hit by|fell from|fell off|fell on|"
+        r"bike fell|bike slip|tripped|slipped|fell while|fall at)\b",
+        clause,
+        re.I,
+    ):
         return "Incident", {"category": "incident"}
     age = re.search(rf"\b(?:patient (?:age (?:is )?|is )|age (?:is )?)(?P<age>{NUMBER})[ -]+years?\b", clause, re.I)
     identifier = re.search(r"\b(?:patient (?:identifier|id)|call sign) (?:is )?([a-z]+-\d+|[a-z]+ \d+)\b", clause, re.I)
@@ -410,8 +482,11 @@ def extract_events(text: str, entities: list[Entity], reference: dict | None = N
         evidence = [entity for entity in entities if start <= entity.start < entity.end <= end]
         label, metadata = observation_fields(clause)
         candidates = source_candidates(text, clause, start, evidence)
-        if metadata.get("category") in {"demographics", "allergies", "incident", "reaction", "pickup"}:
+        if metadata.get("category") in {"demographics", "allergies", "reaction", "pickup"}:
             candidates = []
+        elif metadata.get("category") == "incident":
+            candidates = [item for item in candidates if item.kind != "observation"]
+            candidates.insert(0, Candidate("observation", label, start, end, metadata, "evidence-linked observation"))
         medicines = [item for item in candidates if item.kind == "medication"]
         if len(medicines) == 1:
             medicines[0].fields.update(medication_fields(clause))
