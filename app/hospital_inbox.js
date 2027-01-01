@@ -77,14 +77,16 @@ function applyPortalChrome() {
         pageTitle.textContent = "112 Operator Web App";
         pageSubtitle.textContent = "Operator POV · Live CAD dispatch, manual ambulance assignment & clinical feed";
         if (launcherSection) launcherSection.hidden = true;
+        form.hidden = false;
         const t = document.querySelector("#signin-title");
         const s = document.querySelector("#signin-subtitle");
         if (t) t.textContent = "Operator Web App Sign-In";
-        if (s) s.textContent = "Sign in with your 112 Operator token to view available ambulances, log calls, and assign rescues.";
+        if (s) s.textContent = "Sign in with your 112 Operator token (copied when launched from SecVerse Desktop → Settings).";
     } else if (PORTAL_MODE === "hospital") {
         pageTitle.textContent = "Hospital Staff Web App";
         pageSubtitle.textContent = "Hospital POV · Incoming ambulance map, ED capacity & FHIR/PDF handover receiving";
         if (launcherSection) launcherSection.hidden = true;
+        form.hidden = false;
         const t = document.querySelector("#signin-title");
         const s = document.querySelector("#signin-subtitle");
         if (t) t.textContent = "Hospital ED Web App Sign-In";
@@ -93,9 +95,14 @@ function applyPortalChrome() {
         pageTitle.textContent = "Ambulance Web MDT";
         pageSubtitle.textContent = "Mobile crew backup MDT · Live dispatch & navigation (Primary crew view is Windows Desktop App)";
         if (launcherSection) launcherSection.hidden = true;
+        form.hidden = false;
         const t = document.querySelector("#signin-title");
         if (t) t.textContent = "Ambulance Unit Sign-In";
     }
+    sessionBar.hidden = !sessionInfo;
+    operatorDash.hidden = !sessionInfo || sessionInfo.role !== "operator";
+    hospitalDash.hidden = !sessionInfo || sessionInfo.role !== "hospital";
+    ambulanceDash.hidden = !sessionInfo || sessionInfo.role !== "ambulance";
 }
 applyPortalChrome();
 

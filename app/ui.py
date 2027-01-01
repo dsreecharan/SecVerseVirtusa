@@ -37,8 +37,7 @@ PAGE_ITEMS = (
     ("Vitals", "heart-pulse"),
     ("Encounter history", "history"),
     ("Handover", "file-text"),
-    ("Hospital exchange", "monitor"),
-    ("112 Dispatch & Nav", "activity"),
+    ("Active call & nav", "activity"),
     ("Diagnostics", "stethoscope"),
     ("Settings", "settings"),
 )
@@ -46,9 +45,11 @@ PAGES = tuple(name for name, _ in PAGE_ITEMS)
 TIMELINE_PAGE = 1
 VITALS_PAGE = 3
 HANDOVER_PAGE = 5
-HOSPITAL_EXCHANGE_PAGE = 6
-DISPATCH_PAGE = 7
-DIAGNOSTICS_PAGE = 8
+NAVIGATION_PAGE = 6
+DISPATCH_PAGE = NAVIGATION_PAGE
+DIAGNOSTICS_PAGE = 7
+SETTINGS_PAGE = 8
+HOSPITAL_EXCHANGE_PAGE = SETTINGS_PAGE
 VITALS = ("Heart rate", "SpO2", "Blood pressure", "Respiratory rate")
 VITAL_LABELS = {"spo2": "SpO2"}
 EVENT_ICONS = {"finding": "stethoscope", "observation": "clipboard-list", "medication": "pill",
@@ -326,7 +327,7 @@ class Window(QMainWindow):
         self.build_monitor()
         self.build_records()
         self.build_reports()
-        self.build_hospital_exchange(start_worker)
+        self._init_relay_configuration(start_worker)
         self.build_dispatch()
         self.build_diagnostics()
         self.build_settings(listen)
@@ -361,7 +362,7 @@ class Window(QMainWindow):
         self.move_nav_marker(index, animate=True)
         if index == HANDOVER_PAGE and self.latest_path and self.preview_image is None:
             self.request_preview()
-        if index == HOSPITAL_EXCHANGE_PAGE and self.transfer_panel:
+        if index == SETTINGS_PAGE and self.transfer_panel:
             self.transfer_panel.start()
         if self.reduced_motion or not self.isVisible():
             return
@@ -841,28 +842,11 @@ class Window(QMainWindow):
             else:
                 self.transfer_panel.start()
 
-    def build_hospital_exchange(self, start_worker: bool = True) -> None:
-        layout = self.page(scroll=True)
+    def _init_relay_configuration(self, start_worker: bool = True) -> None:
         configuration = transfer_configuration()
         if not configuration and start_worker and os.environ.get("SECVERSE_NO_EMBEDDED_RELAY") != "1":
             configuration = self._start_embedded_relay()
         self._relay_configuration = configuration
-        if configuration:
-            self.transfer_panel = TransferPanel(self, self.settings.data, configuration)
-            layout.addWidget(self.transfer_panel)
-            demo_card, demo_layout = card()
-            demo_row = QHBoxLayout()
-            demo_row.addWidget(label("Quickly populate a sample closed EMS handover record for verification.", "Caption"), 1)
-            demo_row.addWidget(self.make_button("Load sample handover", "file-text",
-                                                self._seed_demo_handover_encounters))
-            demo_layout.addLayout(demo_row)
-            layout.addWidget(demo_card)
-            return
-        notice, content = card()
-        content.addWidget(label("Hospital relay setup", "Section"))
-        content.addWidget(label("Start SecVerse Edge with your workspace and configured hospital ABDM relay.", "Caption"))
-        layout.addWidget(notice)
-        layout.addStretch()
 
     def build_dispatch(self) -> None:
         layout = self.page(scroll=True)
@@ -979,6 +963,16 @@ class Window(QMainWindow):
                                                  ("Audio retention", label("Processed in memory")),
                                                  ("Voice playback", label("Speech barge-in monitors mic during replies"))))
         layout.addWidget(storage)
+        if self._relay_configuration:
+            self.transfer_panel = TransferPanel(self, self.settings.data, self._relay_configuration)
+            layout.addWidget(self.transfer_panel)
+            demo_card, demo_layout = card()
+            demo_row = QHBoxLayout()
+            demo_row.addWidget(label("Quickly populate a sample closed EMS handover record for verification.", "Caption"), 1)
+            demo_row.addWidget(self.make_button("Load sample handover", "file-text",
+                                                self._seed_demo_handover_encounters))
+            demo_layout.addLayout(demo_row)
+            layout.addWidget(demo_card)
         layout.addStretch()
 
     @staticmethod

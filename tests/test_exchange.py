@@ -127,7 +127,8 @@ def test_hospital_exchange_ui_workflow(tmp_path, monkeypatch):
 
         app = QApplication.instance() or QApplication([])
         assert app
-        assert "Hospital exchange" in PAGES
+        assert "Active call & nav" in PAGES
+        assert "Hospital exchange" not in PAGES
         window = Window(replace(Settings.local(), data=tmp_path), listen=False, start_worker=False)
         try:
             window._seed_demo_handover_encounters()

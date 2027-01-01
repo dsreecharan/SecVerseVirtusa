@@ -267,7 +267,7 @@ def test_desktop_hospital_exchange_navigates_and_operates_transfer(tmp_path, mon
             panel = window.transfer_panel
             finish_job(panel)
             assert panel.isVisible()
-            assert window.heading.text() == "Hospital exchange"
+            assert window.heading.text() == "Settings"
             assert panel.encounter.currentData() == encounter
             assert not panel.queue.isEnabled()
             panel.facility.setCurrentIndex(panel.facility.findData("demo-fhir"))

@@ -510,15 +510,18 @@ def test_separate_web_portals_login_log_and_unified_realtime_map(tmp_path, monke
             monkeypatch.setenv("SECVERSE_RELAY_TOKEN", auth["sender"])
             monkeypatch.setenv("SECVERSE_LOCAL_RELAY_CREDENTIALS", str(root / "credentials.json"))
             opened_urls = []
-            monkeypatch.setattr("app.dispatch_ui.QDesktopServices.openUrl", lambda qurl: opened_urls.append(qurl.toString()) or True)
             monkeypatch.setattr("app.transfer_ui.QDesktopServices.openUrl", lambda qurl: opened_urls.append(qurl.toString()) or True)
+
+            from app.ui import PAGES
+            assert "Active call & nav" in PAGES
+            assert "Hospital exchange" not in PAGES
+            assert "112 Dispatch & Nav" not in PAGES
 
             app = QApplication.instance() or QApplication([])
             win = Window(Settings(tmp_path / "models", desktop), listen=False, start_worker=False)
             try:
                 win.navigate(DISPATCH_PAGE)
-                win.dispatch_widget.open_web_app("operator")
-                win.dispatch_widget.open_web_app("hospital")
+                assert win.heading.text() == "Active call & nav"
                 win.transfer_panel.open_portal("operator")
                 win.transfer_panel.open_portal("hospital")
                 assert f"{url}/operator" in opened_urls
@@ -995,3 +998,57 @@ def test_clean_manual_startup_discards_stale_demo_simulation(tmp_path):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_webapp_hidden_css_and_gmaps_ambulance_simulation(tmp_path):
+    from dataclasses import asdict
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+    from app.dispatch import DispatchCenter
+    from app.dispatch_ui import AmbulanceDispatchWidget
+
+    css_text = (Path(__file__).resolve().parents[1] / "app" / "hospital_inbox.css").read_text(encoding="utf-8")
+    assert "[hidden] { display: none !important; }" in css_text
+
+    app = QApplication.instance() or QApplication([])
+    assert app
+    center = DispatchCenter.demo()
+    # Pick a call and dispatch nearest unit so active call and route geometry exist
+    call = center.add_incoming_call()
+    result = center.dispatch_nearest(call.call_id)
+    assert result is not None
+    unit, hospital = result
+    widget = AmbulanceDispatchWidget(None, tmp_path, None)
+    try:
+        widget.unit_id = unit.unit_id
+        state = {
+            "unit": asdict(unit),
+            "active_call": asdict(call),
+            "target_hospital": asdict(hospital),
+            "navigation": center.navigation_summary(unit.unit_id),
+            "all_ambulances": [asdict(u) for u in center.ambulances],
+            "hospitals": [asdict(h) for h in center.hospitals],
+        }
+        widget.current_state = state
+        widget._render_state(state, online=False, pending_c=0, pending_a=0)
+
+        widget.navigate_to_scene()
+        assert widget.sim_target == "scene"
+        assert "TO SCENE" in widget.nav_leg_label.text()
+
+        assert widget.start_navigation_simulation("scene") is True
+        start_idx = widget.sim_index
+        widget._sim_step()
+        assert widget.sim_index > start_idx
+
+        widget.navigate_to_hospital()
+        assert widget.sim_target == "hospital"
+        assert "TO HOSPITAL" in widget.nav_leg_label.text()
+        assert widget.start_navigation_simulation("hospital") is True
+        hosp_start_idx = widget.sim_index
+        widget._sim_step()
+        assert widget.sim_index > hosp_start_idx
+        widget.stop_simulation()
+    finally:
+        widget.shutdown()
+        widget.close()

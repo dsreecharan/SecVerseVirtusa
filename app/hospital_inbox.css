@@ -17,6 +17,7 @@
   font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; }
 main { max-width: 1380px; margin: 0 auto; padding: clamp(16px, 2.5vw, 32px); }
 .topbar {
@@ -38,7 +39,8 @@ p { margin: 0 0 8px; }
 .card, article {
   background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
 }
-.signin-card { max-width: 640px; }
+.signin-card { max-width: 680px; }
+.signin-card input[type="password"] { flex: 1 1 320px; }
 label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 0.9rem; }
 input, select, button {
   font: inherit; padding: 7px 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--ink);
