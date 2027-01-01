@@ -28,15 +28,20 @@ _CLINICAL_OR_COMMAND_HINT = (
     "export", "report", "print", "summary", "standby", "blood", "pressure", "heart",
     "pulse", "spo2", "oxygen", "saturation", "respiratory", "temp", "temperature",
     "pain", "gcs", "glasgow", "glucose", "weight", "mg", "mcg", "ml", "mmhg",
-    "bpm", "iv", "io", "oral", "intranasal", "intravenous", "intraosseous",
+    "bpm", "iv", "io", "oral", "orally", "intranasal", "intravenous", "intraosseous",
     "tourniquet", "splint", "airway", "intubation", "decompression", "bandage",
     "epinephrine", "adrenaline", "noradrenaline", "aspirin", "naloxone", "narcan",
     "midazolam", "fentanyl", "morphine", "ondansetron", "albuterol", "salbutamol",
     "nitroglycerin", "sorbitrate", "lidocaine", "lignocaine", "paracetamol", "dolo",
-    "pantoprazole", "furosemide", "lasix", "venflon", "grbs", "rbs", "cbg", "bp",
-    "done", "put", "percentage", "collar", "nebulization", "nebulisation",
-    "allergy", "allergies", "chest", "shoulder", "leg", "arm", "wrist", "ankle",
-    "head", "neck", "patient", "incident", "age", "name", "bleeding", "breathing",
+    "crocin", "calpol", "combiflam", "meftal", "emeset", "augmentin", "azithral",
+    "monocef", "taxim", "pantoprazole", "pantop", "pantocid", "furosemide", "lasix",
+    "avil", "asthalin", "deriphyllin", "ecosprin", "clopidogrel", "penicillin", "sulfa",
+    "venflon", "grbs", "rbs", "cbg", "bp", "done", "put", "percentage", "collar",
+    "nebulization", "nebulisation", "allergy", "allergies", "allergic", "anaphylaxis",
+    "chest", "shoulder", "leg", "arm", "wrist", "ankle", "head", "neck", "patient",
+    "incident", "accident", "fell", "fall", "age", "name", "bleeding", "breathing",
+    "seizure", "fits", "snakebite", "poisoning", "vomiting", "diarrhea", "fever",
+    "giddiness", "shock", "fracture", "asthma", "unconscious", "unresponsive", "hives", "rash",
 )
 
 
@@ -137,14 +142,14 @@ class Worker(QThread):
             self._fast_partial_enabled = (self.service.whisper.device == "cuda")
             self.standby_segmenter = Segmenter(
                 self.service.vad,
-                min(0.40, self.settings.silence_seconds),
+                min(0.45, self.settings.silence_seconds),
                 onset_frames=2,
                 start_threshold=0.58,
                 sustain_threshold=0.45,
                 min_voiced_frames=5,
                 min_rms=60.0,
                 adaptive_snr=1.25,
-                max_seconds=3.5,
+                max_seconds=4.5,
                 emit_on_limit=True,
                 spectral_guard=True,
             )
@@ -366,22 +371,26 @@ class Worker(QThread):
             self.problem.emit(f"Synthetic monitor: {error}")
         self.measure_at = now + self.settings.simulator_interval_seconds
 
+    def _emit_listening_state(self) -> None:
+        active = self.current and self.current["status"] == "active"
+        verifying = active and (self.current.get("focus") or self.current.get("close_requested"))
+        if self.pending_voice:
+            self.state.emit("Reply queued · microphone buffering")
+        else:
+            self.state.emit("Verification listening" if verifying else
+                            "Encounter listening" if active else "Follow-up listening")
+
     def arm(self, *, reset: bool = True) -> None:
         if reset:
             if self.segmenter:
                 self.segmenter.reset()
             self._clear_partial()
         active = self.current and self.current["status"] == "active"
-        verifying = active and (self.current.get("focus") or self.current.get("close_requested"))
         window = self.settings.encounter_listen_seconds if active else self.settings.follow_up_seconds
         if self.continuous_conversation and (active or self._active_voice_session):
             window = max(window, 120.0)
         self.listening_until = monotonic() + window
-        if self.pending_voice:
-            self.state.emit("Reply queued · microphone buffering")
-        else:
-            self.state.emit("Verification listening" if verifying else
-                            "Encounter listening" if active else "Follow-up listening")
+        self._emit_listening_state()
 
     def standby(self) -> None:
         self.listening_until = 0
@@ -471,34 +480,38 @@ class Worker(QThread):
                     if self.capture.frames.empty():
                         return
                     continue
+            if self.microphone_processing:
+                frame = self.microphone_processing.process(frame)
+            native_hit = False
             if uses_native_wake_model(self.settings):
-                if self.microphone_processing:
-                    frame = self.microphone_processing.process(frame)
-                if self.service.wake.score(frame.pcm) >= self.service.wake.threshold:
-                    wake_rms = float(np.sqrt(np.mean(frame.pcm.astype(np.float32) ** 2)))
-                    if wake_rms > 0:
-                        self.responder_rms = (
-                            wake_rms if self.responder_rms <= 0 else (0.7 * self.responder_rms + 0.3 * wake_rms)
-                        )
-                    self._active_voice_session = True
-                    self.arm()
-                    play_chime("wake", device=self.settings.speaker)
-                    self.wake_detected.emit()
-                    self.segmenter.feed(frame)
-            else:
-                if self.microphone_processing:
-                    frame = self.microphone_processing.process(frame)
+                native_hit = self.service.wake.score(frame.pcm) >= self.service.wake.threshold
+            if native_hit:
+                wake_rms = float(np.sqrt(np.mean(frame.pcm.astype(np.float32) ** 2)))
+                if wake_rms > 0:
+                    self.responder_rms = (
+                        wake_rms if self.responder_rms <= 0 else (0.7 * self.responder_rms + 0.3 * wake_rms)
+                    )
+                self._active_voice_session = True
+                if self.standby_segmenter:
+                    self.standby_segmenter.reset()
+                self.service.wake.reset()
+                self.arm()
+                play_chime("wake", device=self.settings.speaker)
+                self.wake_detected.emit()
+                return
+            if self.standby_segmenter is not None:
                 standby_utterance = self.standby_segmenter.feed(frame)
                 if standby_utterance is not None:
                     transcript = self.service.whisper.transcribe(standby_utterance.pcm)
                     matched, remainder = extract_wake_command(transcript.text, self.settings.wake_phrase)
                     if matched:
-                        wake_rms = float(np.sqrt(np.mean(standby_utterance.pcm.astype(np.float32) ** 2)))
+                        wake_rms = self._active_speech_rms(standby_utterance.pcm)
                         if wake_rms > 0:
                             self.responder_rms = (
                                 wake_rms if self.responder_rms <= 0 else (0.7 * self.responder_rms + 0.3 * wake_rms)
                             )
                         self._active_voice_session = True
+                        self.service.wake.reset()
                         self.arm()
                         play_chime("wake", device=self.settings.speaker)
                         self.wake_detected.emit()
@@ -554,6 +567,17 @@ class Worker(QThread):
         self.repeat_after_loss = True
         self.speak(message, play=self.listen)
 
+    @staticmethod
+    def _active_speech_rms(pcm: np.ndarray) -> float:
+        """Compute RMS over the top 40% highest-energy 32ms blocks so pre-roll/trailing silence doesn't dilute volume."""
+        arr = pcm.astype(np.float32)
+        if arr.size < 512:
+            return float(np.sqrt(np.mean(arr ** 2))) if arr.size else 0.0
+        blocks = arr[: (arr.size // 512) * 512].reshape(-1, 512)
+        block_rms = np.sqrt(np.mean(blocks ** 2, axis=1))
+        top_count = max(1, (len(block_rms) * 2) // 5)
+        return float(np.mean(np.sort(block_rms)[-top_count:]))
+
     def process(self, utterance: Utterance, source: str = "microphone",
                 pre_transcribed: tuple | None = None) -> None:
         if utterance.truncated:
@@ -567,21 +591,28 @@ class Worker(QThread):
 
                 self.progress_state("Transcribing · microphone buffering") if hasattr(self, "progress_state") else self.state.emit("Transcribing · microphone buffering")
                 raw_output = self.service.whisper.transcribe(utterance.pcm)
-                _, extracted = extract_wake_command(raw_output.text, self.settings.wake_phrase)
+                matched_wake, extracted = extract_wake_command(raw_output.text, self.settings.wake_phrase)
                 norm_text = normalize_ems_transcript(extracted)
+                if matched_wake and not norm_text.strip():
+                    # Wake phrase alone while listening re-arms the listening window rather than dropping to standby.
+                    self._active_voice_session = True
+                    play_chime("wake", device=self.settings.speaker)
+                    self.wake_detected.emit()
+                    extend_listening = True
+                    return
                 if not norm_text.strip():
                     extend_listening = False
                     return
-                utt_rms = float(np.sqrt(np.mean(utterance.pcm.astype(np.float32) ** 2)))
+                utt_rms = self._active_speech_rms(utterance.pcm)
                 segs = getattr(raw_output, "segments", ()) or ()
                 avg_lp = (
                     sum(float(s.get("asr_average_log_probability", s.get("avg_logprob", -0.25))) for s in segs) / len(segs)
                 ) if segs else -0.25
-                if not _is_clinical_or_command_text(norm_text) and (
+                if not matched_wake and not _is_clinical_or_command_text(norm_text) and (
                     (self.responder_rms >= 350.0 and utt_rms < self.responder_rms * 0.28)
                     or (utt_rms < 160.0 and len(norm_text.split()) <= 4 and avg_lp < -0.55)
                 ):
-                    # Quiet/low-confidence bystander side-chatter: ignore without polluting the chart.
+                    # Quiet/low-confidence bystander side-chatter: ignore without mutating chart.
                     extend_listening = False
                     return
                 if utt_rms > 0:
@@ -591,7 +622,6 @@ class Worker(QThread):
                 pre_transcribed = (raw_output, extracted)
             reply, evidence = self.service.route(utterance, source, pre_transcribed=pre_transcribed)
             if source == "microphone" and not str(evidence.get("text", "")).strip():
-                # Non-speech disturbance produced no valid words: stay quiet and do not extend listening.
                 extend_listening = False
                 return
             self.transcript.emit(evidence)
@@ -630,6 +660,8 @@ class Worker(QThread):
                         self.standby()
                 elif extend_listening:
                     self.arm(reset=False)
+                elif monotonic() < self.listening_until:
+                    self._emit_listening_state()
                 else:
                     self.standby()
             elif not self.listen:

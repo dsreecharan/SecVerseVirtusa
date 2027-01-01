@@ -230,7 +230,7 @@ class Whisper:
                 continue
             no_speech = float(getattr(segment, "no_speech_prob", 0.0) or 0.0)
             avg_logprob = float(segment.avg_logprob)
-            if avg_logprob < -0.95 or (no_speech > 0.65 and avg_logprob < -0.80):
+            if avg_logprob < -1.35 or (no_speech > 0.78 and avg_logprob < -0.95):
                 continue
             kept.append({
                 "start_seconds": float(segment.start),

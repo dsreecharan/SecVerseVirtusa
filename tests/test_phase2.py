@@ -504,3 +504,79 @@ def test_worker_execution_mode_switches_live(workflow, tmp_path):
     assert worker.segmenter.vad is new_vad
     assert not worker._fast_partial_enabled
     assert readies[-1]["execution_mode"] == "cpu"
+
+
+def test_wake_phrase_stays_armed_and_standby_fallback_works(workflow, tmp_path, monkeypatch):
+    from time import monotonic
+    from app.storage import utc_now
+    import app.worker as worker_mod
+
+    monkeypatch.setattr(worker_mod, "play_chime", lambda *a, **kw: None)
+    monkeypatch.setattr(worker_mod, "uses_native_wake_model", lambda _s: True)
+    settings = Settings(tmp_path, tmp_path, bystander_filter=True, continuous_conversation=True)
+    worker = Worker(settings, listen=True)
+    worker.current = workflow.active()
+    detector = SimpleNamespace(frame_size=512, reset=lambda: None, score=lambda samples: 0.9 if samples.any() else 0.0)
+    worker.segmenter = Segmenter(detector, silence_seconds=0.32, onset_frames=2, min_voiced_frames=2)
+    worker.standby_segmenter = Segmenter(detector, silence_seconds=0.32, onset_frames=2, min_voiced_frames=2)
+
+    wakes = []
+    states = []
+    worker.wake_detected.connect(lambda: wakes.append(True))
+    worker.state.connect(states.append)
+
+    # 1. Native wake trigger must NOT feed its own trailing wake frame into command segmenter
+    capture = capture_without_device()
+    capture.frames = Queue(maxsize=16)
+    capture.healthy = lambda: True
+    capture._receive(np.full(CHUNK, 900, dtype=np.int16).tobytes(), CHUNK, None, SimpleNamespace(input_overflow=False))
+    worker.capture = capture
+    worker.service = SimpleNamespace(
+        encounters=workflow,
+        wake=SimpleNamespace(threshold=0.5, score=lambda _pcm: 0.95, reset=lambda: None),
+        whisper=SimpleNamespace(transcribe=lambda _pcm: SimpleNamespace(text="", segments=())),
+    )
+    worker.read_microphone()
+    assert wakes == [True]
+    assert worker.listening_until > monotonic()
+    assert not worker.segmenter.started and not worker.segmenter.parts
+
+    # 2. Saying "Hey SecVerse" while ALREADY listening must re-arm listening, NEVER drop to standby
+    worker.service.whisper = SimpleNamespace(transcribe=lambda _pcm: SimpleNamespace(text="Hey SecVerse", segments=()))
+    worker.process(Utterance(np.full(16000, 900, dtype=np.int16), utc_now(), speech_end_tick=0.0))
+    assert len(wakes) == 2
+    assert worker.listening_until > monotonic()
+    assert not states[-1].startswith("Wake-word listening")
+
+    # 3. Bystander or empty noise during an active listening window must keep remaining listening active
+    worker.responder_rms = 2500.0
+    worker.service.whisper = SimpleNamespace(
+        transcribe=lambda _pcm: SimpleNamespace(text="The doors.", segments=({"avg_logprob": -0.7},))
+    )
+    worker.service.route = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("Should stay filtered"))
+    worker.process(Utterance(np.full(16000, 120, dtype=np.int16), utc_now(), speech_end_tick=0.0))
+    assert worker.listening_until > monotonic()
+
+    # 4. Hybrid fallback: when native wake misses (<0.5), standby_segmenter still wakes via Whisper + runs trailing command
+    worker.standby()
+    assert worker.listening_until == 0
+    monkeypatch.setattr(worker_mod, "uses_native_wake_model", lambda _s: True)
+    capture.clear()
+    for _ in range(3):
+        capture._receive(np.full(CHUNK, 900, dtype=np.int16).tobytes(), CHUNK, None, SimpleNamespace(input_overflow=False))
+    for _ in range(6):
+        capture._receive(np.zeros(CHUNK, dtype=np.int16).tobytes(), CHUNK, None, SimpleNamespace(input_overflow=False))
+    routed = []
+    worker.service = SimpleNamespace(
+        encounters=workflow,
+        wake=SimpleNamespace(threshold=0.5, score=lambda _pcm: 0.20, reset=lambda: None),
+        whisper=SimpleNamespace(transcribe=lambda _pcm: SimpleNamespace(text="Hey sec verse, Confirm close", segments=())),
+        route=lambda utt, source="microphone", pre_transcribed=None: (
+            routed.append(pre_transcribed[1]) or (workflow.handle(pre_transcribed[1]), {"text": pre_transcribed[1]})
+        ),
+    )
+    for _ in range(4):
+        worker.read_microphone()
+    assert len(wakes) == 3
+    assert worker.listening_until > monotonic()
+    assert routed == ["Confirm close"]
