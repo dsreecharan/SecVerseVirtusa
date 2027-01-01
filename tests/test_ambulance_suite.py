@@ -286,14 +286,15 @@ def test_skip_compound_utterances_bargein_confirm_and_ui_buttons(tmp_path, monke
     enc.start()
 
     # 1. Compound utterances ("No known allergies. Confirm all.", "Confirm the entry. Patient age is 44 years.")
-    enc.handle("Patient name is Jordan Vale.")
+    enc.handle("Patient id EMS-104.")
     rep = enc.handle("Confirm the entry. Patient age is 44 years.")
-    assert enc.active()["patient"]["name"] == "Jordan Vale"
+    assert "name" not in enc.active()["patient"]
     assert enc.active()["events"][-1]["fields"]["age"] == "44"
     assert "confirm" not in [e["label"].casefold() for e in enc.active()["events"]]
     rep2 = enc.handle("No known allergies. Confirm all.")
     assert "Confirmed" in rep2.text
     assert enc.active()["patient"]["age"] == "44"
+    assert enc.active()["patient"]["provisional_identifier"] == "EMS-104"
 
     # 2. "Skip" works cleanly even when multiple pending entries exist with focus=None
     enc.handle("Patient has severe chest pain and shortness of breath.")

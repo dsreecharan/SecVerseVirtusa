@@ -57,8 +57,7 @@ class ClinicalModels:
             try:
                 tokenizer = AutoTokenizer.from_pretrained(local, local_files_only=True, trust_remote_code=False)
                 model = AutoModelForTokenClassification.from_pretrained(
-                    local, local_files_only=True, trust_remote_code=False, use_safetensors=True,
-                    low_cpu_mem_usage=False).eval()
+                    local, local_files_only=True, trust_remote_code=False, use_safetensors=True).eval()
                 tokenizer.model_max_length = min(tokenizer.model_max_length, model.config.max_position_embeddings)
                 runner = pipeline("token-classification", model=model, tokenizer=tokenizer,
                                   aggregation_strategy="first", device=pipeline_device)

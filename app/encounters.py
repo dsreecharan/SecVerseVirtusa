@@ -583,7 +583,8 @@ class Encounters:
 
     @staticmethod
     def refresh_demographics(current: dict) -> None:
-        for key in ("name", "age", "provisional_identifier"):
+        current["patient"].pop("name", None)
+        for key in ("age", "provisional_identifier"):
             current["patient"].pop(key, None)
             for item in current["events"]:
                 if item["verification"] == "confirmed" and item["fields"].get("category") == "demographics":

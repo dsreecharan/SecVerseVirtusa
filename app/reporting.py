@@ -161,8 +161,6 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     patient = record["patient"]
     write(f"Patient {patient['id']}   |   Encounter {record['id']}")
     demographics = []
-    if patient.get("name"):
-        demographics.append(f"Reported name {patient['name']}")
     if patient.get("provisional_identifier"):
         demographics.append(f"Provisional ID {patient['provisional_identifier']}")
     if patient.get("age"):

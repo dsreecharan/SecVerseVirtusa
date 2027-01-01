@@ -256,3 +256,7 @@ def test_indian_worst_case_acoustic_and_accent_pipeline(tmp_path):
         assert (export.folder / "handover.pdf").is_file()
     finally:
         service.close()
+        import gc
+
+        del proc, service
+        gc.collect()

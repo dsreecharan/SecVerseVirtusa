@@ -696,7 +696,7 @@ class Window(QMainWindow):
         records.setMinimumWidth(260)
         listing.addWidget(label("Saved encounters", "Section"))
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Search patient, encounter or status")
+        self.filter.setPlaceholderText("Search encounter ID or status")
         self.filter.textChanged.connect(self.update_records)
         listing.addWidget(self.filter)
         self.saved = QListWidget()
@@ -1230,7 +1230,7 @@ class Window(QMainWindow):
         simulated = [event for event in events if event["kind"] == "device"]
         self.export_button.setEnabled(bool(record or self.saved.currentItem()))
         patient = record["patient"] if record else {}
-        self.patient_name.setText(patient.get("name") or patient.get("id") or "No open encounter")
+        self.patient_name.setText(patient.get("id") or "No open encounter")
         demographics = []
         if record:
             demographics = [record["status"].capitalize(), patient["id"]]

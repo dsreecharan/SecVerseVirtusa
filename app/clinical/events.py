@@ -389,16 +389,12 @@ def observation_fields(clause: str) -> tuple[str | None, dict]:
         return "Incident", {"category": "incident"}
     age = re.search(rf"\b(?:patient (?:age (?:is )?|is )|age (?:is )?)(?P<age>{NUMBER})[ -]+years?\b", clause, re.I)
     identifier = re.search(r"\b(?:patient (?:identifier|id)|call sign) (?:is )?([a-z]+-\d+|[a-z]+ \d+)\b", clause, re.I)
-    name = re.fullmatch(r"\s*(?:the )?patient name(?: is|:|,)\s+([A-Z][\w'’-]*(?: [A-Z][\w'’-]*){0,3})\s*",
-                        clause, re.I)
-    if age or identifier or name:
+    if age or identifier:
         fields = {"category": "demographics"}
         if age and (value := number(age["age"])):
             fields["age"] = value
         if identifier:
             fields["provisional_identifier"] = identifier[1]
-        if name:
-            fields["name"] = name[1]
         return "Patient details", fields
     if re.match(r"\s*(?:patient (?:was )?picked up at|pickup(?: location)?(?: was| is|[,:]))\s+", clause, re.I):
         return "Pickup", {"category": "pickup"}
