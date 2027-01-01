@@ -851,3 +851,107 @@ def test_full_scale_911_mpds_webhook_backup_activation_cors_and_provisioning(tmp
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_oos_recall_merge_divert_warning_and_remote_ambulance_env_token(tmp_path, monkeypatch):
+    import secrets
+    from threading import Thread
+    import requests
+    from PySide6.QtWidgets import QApplication
+    from app.dispatch_ui import AmbulanceDispatchWidget
+    from app.transfer_relay import RelayServer, RelayStore
+    from scripts.handover_demo import credentials
+
+    root = tmp_path / "relay_ops"
+    root.mkdir()
+    desktop = tmp_path / "desktop_ops"
+    desktop.mkdir()
+    auth = credentials(root)
+    store = RelayStore(root / "relay.sqlite3", bytes.fromhex(auth["key"]))
+
+    with RelayServer(
+        0, store, auth["sender"], auth["hospitals"],
+        ambulance_tokens=auth["ambulances"], desktop_data=desktop, live_network=False, production=True,
+    ) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            op_h = {"Authorization": f"Bearer {auth['sender']}"}
+            fhir_h = {"Authorization": f"Bearer {auth['hospitals']['demo-fhir']}"}
+            pdf_h = {"Authorization": f"Bearer {auth['hospitals']['demo-pdf']}"}
+            als101_h = {"Authorization": f"Bearer {auth['ambulances']['ALS-101']}"}
+
+            with requests.Session() as s:
+                s.trust_env = False
+
+                # 1) Unit sets itself Out of Service and then returns to Available via Operator
+                oos = s.post(f"{url}/api/ambulance/action", json={"action": "toggle_oos"}, headers=als101_h, timeout=5)
+                assert oos.status_code == 200 and oos.json()["unit"]["status"] == "Out of Service"
+                ret = s.post(
+                    f"{url}/api/operator/dispatch",
+                    json={"action": "toggle_unit_oos", "unit_id": "ALS-101", "out_of_service": False},
+                    headers=op_h,
+                    timeout=5,
+                )
+                assert ret.status_code == 200
+                assert next(u for u in ret.json()["dispatch"]["ambulances"] if u["unit_id"] == "ALS-101")["status"] == "Available"
+
+                # 2) Two callers report same crash -> merge duplicate cleanly
+                c1 = s.post(f"{url}/api/operator/dispatch", json={
+                    "action": "create_call", "caller_phone": "+911111", "complaint": "Highway MVA", "location": "NH-65",
+                    "auto_dispatch": True,
+                }, headers=op_h, timeout=5).json()["dispatch"]["calls"][0]
+                c2 = s.post(f"{url}/api/operator/dispatch", json={
+                    "action": "create_call", "caller_phone": "+922222", "complaint": "2nd caller NH-65", "location": "NH-65",
+                }, headers=op_h, timeout=5).json()["dispatch"]["calls"][0]
+
+                merged = s.post(f"{url}/api/operator/dispatch", json={
+                    "action": "merge_calls", "primary_call_id": c1["call_id"], "duplicate_call_id": c2["call_id"],
+                }, headers=op_h, timeout=5).json()["dispatch"]
+                assert sum(c["status"] != "Cleared" for c in merged["calls"]) == 1
+                prim = next(c for c in merged["calls"] if c["call_id"] == c1["call_id"])
+                assert any("+922222" in n["text"] for n in prim["notes"])
+
+                # 3) Backup unit clears independently without closing primary unit's call
+                b_res = s.post(f"{url}/api/operator/dispatch", json={"action": "dispatch_backup", "call_id": c1["call_id"]}, headers=op_h, timeout=5).json()
+                b_call = next(c for c in b_res["dispatch"]["calls"] if c["call_id"] == c1["call_id"])
+                backup_uid = b_call["backup_unit_ids"][0]
+                backup_h = {"Authorization": f"Bearer {auth['ambulances'][backup_uid]}"}
+                assert s.post(f"{url}/api/ambulance/action", json={"action": "arrived_hospital"}, headers=backup_h, timeout=5).status_code == 200
+                op_mid = s.get(f"{url}/api/operator/state", headers=op_h, timeout=5).json()["dispatch"]
+                assert next(c for c in op_mid["calls"] if c["call_id"] == c1["call_id"])["status"] == "Dispatched"
+
+                # 4) Divert alert automatically attaches warning milestone & note to active call targeting diverted ED
+                hosp_id = prim["hospital_id"]
+                hosp_obj = next(h for h in merged["hospitals"] if h["hospital_id"] == hosp_id)
+                owner_h = fhir_h if hosp_obj["exchange_facility"] == "demo-fhir" else pdf_h
+                s.post(f"{url}/api/inbox/capacity", json={"hospital_id": hosp_id, "status": "Divert"}, headers=owner_h, timeout=5)
+                after_div = s.get(f"{url}/api/operator/state", headers=op_h, timeout=5).json()["dispatch"]
+                call_div = next(c for c in after_div["calls"] if c["call_id"] == c1["call_id"])
+                assert any(m["state"] == "ED Divert Alert" for m in call_div["milestones"])
+
+                # 5) Recall unit returns primary unit to Available and requeues incident
+                recalled = s.post(f"{url}/api/operator/dispatch", json={
+                    "action": "recall_unit", "call_id": c1["call_id"],
+                }, headers=op_h, timeout=5).json()["dispatch"]
+                assert next(c for c in recalled["calls"] if c["call_id"] == c1["call_id"])["status"] == "Queued"
+                assert next(u for u in recalled["ambulances"] if u["unit_id"] == c1["assigned_unit_id"])["status"] == "Available"
+
+            # 6) Remote cloud ambulance tablet resolves SECVERSE_UNIT_ID + SECVERSE_AMBULANCE_TOKEN on non-loopback HTTPS URL
+            remote_tok = secrets.token_urlsafe(32)
+            monkeypatch.delenv("SECVERSE_LOCAL_RELAY_CREDENTIALS", raising=False)
+            monkeypatch.setenv("SECVERSE_UNIT_ID", "ALS-104")
+            monkeypatch.setenv("SECVERSE_AMBULANCE_TOKEN", remote_tok)
+            app = QApplication.instance() or QApplication([])
+            w = AmbulanceDispatchWidget(None, desktop, ("https://dispatch.example.org", ""))
+            try:
+                assert w.unit_id == "ALS-104"
+                assert w.amb_tokens.get("ALS-104") == remote_tok
+                w.set_configuration(("https://dispatch.example.org", ""))
+                assert w.amb_tokens.get("ALS-104") == remote_tok
+            finally:
+                w.shutdown()
+        finally:
+            server.shutdown()
+            thread.join()

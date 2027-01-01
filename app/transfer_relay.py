@@ -158,6 +158,7 @@ class RelayStore:
                 "INSERT INTO login_log (role, actor, portal, status, client_ip, detail, at) VALUES (?,?,?,?,?,?,?)",
                 (role, actor, portal, status, client_ip, detail[:160], utc_now()),
             )
+            db.execute("DELETE FROM login_log WHERE id <= (SELECT COALESCE(MAX(id), 0) - 500 FROM login_log)")
 
     def recent_logins(self, limit: int = 80, *, actor: str | None = None) -> list[dict]:
         with self.transaction(write=False) as db:
@@ -407,6 +408,10 @@ class RelayStore:
 
 
 class RelayServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 128
+
     def __init__(self, port: int, store: RelayStore, sender_token: str, hospital_tokens: dict[str, str],
                  allowed_host: str | None = None, *, desktop_data: Path | None = None,
                  live_network: bool = False, tls_cert: Path | None = None, tls_key: Path | None = None,
@@ -855,7 +860,8 @@ class RelayServer(ThreadingHTTPServer):
                 self._save_dispatch_locked()
             return self.operator_state()
         if action in {"toggle_cad", "toggle_simulation", "new_call", "create_call", "dispatch_nearest",
-                      "dispatch_backup", "assign_hospital", "clear_call", "add_note", "search",
+                      "dispatch_backup", "recall_unit", "merge_calls", "toggle_unit_oos",
+                      "assign_hospital", "clear_call", "add_note", "search",
                       "refresh_hospitals", "prefetch_tiles"}:
             with self.dispatch_lock:
                 if action == "toggle_cad":
@@ -911,6 +917,25 @@ class RelayServer(ThreadingHTTPServer):
                     if not self.dispatch.dispatch_nearest(call_id, unit_id=unit_id, backup=True):
                         raise RelayError(409, "No available backup unit to assign to this call.")
                     self._populate_routes_locked()
+                elif action == "recall_unit":
+                    call_id = str(data.get("call_id") or "")
+                    unit_id = str(data.get("unit_id") or "").strip() or None
+                    if not self.dispatch.recall_unit(call_id, unit_id=unit_id):
+                        raise RelayError(409, "No active unit assigned to recall.")
+                elif action == "merge_calls":
+                    primary_id = str(data.get("primary_call_id") or "")
+                    dup_id = str(data.get("duplicate_call_id") or "")
+                    if not self.dispatch.merge_calls(primary_id, dup_id):
+                        raise RelayError(409, "Select two distinct active calls to merge.")
+                elif action == "toggle_unit_oos":
+                    unit_id = str(data.get("unit_id") or "")
+                    oos = data.get("out_of_service")
+                    unit_obj = self.dispatch.find_unit(unit_id)
+                    if not unit_obj:
+                        raise RelayError(404, "Unit not found.")
+                    desired = (unit_obj.status == "Available") if oos is None else bool(oos)
+                    if not self.dispatch.set_unit_out_of_service(unit_id, desired):
+                        raise RelayError(409, "Cannot change Out-of-Service state while unit is on an active call.")
                 elif action == "prefetch_tiles":
                     if not self.live_network:
                         raise RelayError(503, "Offline mode: tile prefetcher requires live network access.")
@@ -1017,7 +1042,7 @@ class RelayServer(ThreadingHTTPServer):
         action = str(data.get("action") or "")
         if action in {"acknowledge", "arrived_scene", "patient_contact", "begin_transport",
                       "arrived_hospital", "set_hospital", "update_location",
-                      "request_backup", "escalate_mci"}:
+                      "request_backup", "escalate_mci", "toggle_oos"}:
             with self.dispatch_lock:
                 ok = self.dispatch.ambulance_action(
                     unit_id,

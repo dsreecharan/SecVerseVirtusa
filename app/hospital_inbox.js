@@ -176,6 +176,7 @@ async function run(fn, silent = false) {
 
 async function signIn() {
     sessionInfo = await (await api(`/api/session?portal=${PORTAL_MODE}&client=web-app`)).json();
+    try { sessionStorage.setItem("secverse_token_" + PORTAL_MODE, token); } catch (_) {}
     form.hidden = true;
     sessionBar.hidden = false;
     if (sessionInfo.role === "operator") {
@@ -238,6 +239,7 @@ function stopGpsWatch() {
 function signOut() {
     stopPolling();
     stopGpsWatch();
+    try { sessionStorage.removeItem("secverse_token_" + PORTAL_MODE); } catch (_) {}
     token = "";
     sessionInfo = null;
     opState = null;
@@ -633,11 +635,35 @@ function renderOperator() {
     const unitsBody = document.querySelector("#op-units-body");
     unitsBody.replaceChildren(...d.ambulances.map(u => {
         const tr = document.createElement("tr");
+        const oosTd = document.createElement("td");
+        if (u.status === "Available" || u.status === "Out of Service") {
+            const btn = el("button", u.status === "Out of Service" ? "Return" : "Set OOS", "secondary");
+            btn.type = "button";
+            btn.addEventListener("click", () => run(() => operatorPost({
+                action: "toggle_unit_oos", unit_id: u.unit_id, out_of_service: u.status === "Available",
+            })));
+            oosTd.append(btn);
+        } else {
+            oosTd.textContent = "On call";
+        }
         tr.append(el("td", u.unit_id), el("td", u.tier), el("td", u.status),
             el("td", u.speed_kmh + " km/h"), el("td", u.assigned_call_id || "Patrol"),
-            el("td", u.eta_min !== null ? u.eta_min + " min" : "—"));
+            el("td", u.eta_min !== null ? u.eta_min + " min" : "—"), oosTd);
         return tr;
     }));
+
+    // Merge duplicate call selector
+    const mergeSel = document.querySelector("#op-merge-select");
+    const mergeBtn = document.querySelector("#op-merge-btn");
+    if (mergeSel) {
+        const candidates = activeCalls.filter(c => c.call_id !== selectedCallId);
+        mergeSel.replaceChildren(...candidates.map(c => {
+            const opt = el("option", `Merge ${c.call_id}: ${c.complaint} (${c.location})`);
+            opt.value = c.call_id;
+            return opt;
+        }));
+        if (mergeBtn) mergeBtn.disabled = !selectedCallId || !candidates.length;
+    }
 
     // Hospitals table
     const hospBody = document.querySelector("#op-hospitals-body");
@@ -1062,6 +1088,14 @@ function renderAmbulance() {
     if (ambBackupBtn) ambBackupBtn.disabled = !call;
     const ambMciBtn = document.querySelector("#amb-mci-btn");
     if (ambMciBtn) ambMciBtn.disabled = !call;
+    const ambOosBtn = document.querySelector("#amb-oos-btn");
+    if (ambOosBtn) {
+        ambOosBtn.textContent = u.status === "Out of Service" ? "Return to service" : "Set OOS";
+        ambOosBtn.disabled = u.status !== "Available" && u.status !== "Out of Service";
+    }
+    if (hosp && hosp.status === "Divert") {
+        ambNavSub.textContent = `⚠ ED DIVERT ALERT: ${hosp.name} went on Divert — select another open ED below!`;
+    }
     ambArrivedSceneBtn.disabled = !call || u.status !== "En Route";
     ambBeginTransportBtn.disabled = !call || (u.status !== "On Scene" && u.status !== "En Route");
     ambArrivedHospBtn.disabled = !call;
@@ -1302,6 +1336,18 @@ const opBackupBtn = document.querySelector("#op-backup-btn");
 if (opBackupBtn) opBackupBtn.addEventListener("click", () => run(() => operatorPost({
     action: "dispatch_backup", call_id: selectedCallId, unit_id: opUnitSelect.value || null,
 })));
+const opRecallBtn = document.querySelector("#op-recall-btn");
+if (opRecallBtn) opRecallBtn.addEventListener("click", () => run(() => operatorPost({
+    action: "recall_unit", call_id: selectedCallId, unit_id: opUnitSelect.value || null,
+})));
+const opMergeBtn = document.querySelector("#op-merge-btn");
+if (opMergeBtn) opMergeBtn.addEventListener("click", () => {
+    const dup = document.querySelector("#op-merge-select");
+    if (!dup || !dup.value || !selectedCallId) return;
+    run(() => operatorPost({
+        action: "merge_calls", primary_call_id: selectedCallId, duplicate_call_id: dup.value,
+    }));
+});
 document.querySelector("#op-route-btn").addEventListener("click", () => run(() => operatorPost({action: "assign_hospital", call_id: selectedCallId, hospital_id: selectedHospitalId})));
 document.querySelector("#op-clear-btn").addEventListener("click", () => run(() => operatorPost({action: "clear_call", call_id: selectedCallId})));
 document.querySelector("#op-seed-btn").addEventListener("click", () => run(() => operatorPost({action: "seed_encounter"})));
@@ -1418,6 +1464,8 @@ const ambBackupBtn = document.querySelector("#amb-backup-btn");
 if (ambBackupBtn) ambBackupBtn.addEventListener("click", () => run(() => ambulancePost({action: "request_backup"})));
 const ambMciBtn = document.querySelector("#amb-mci-btn");
 if (ambMciBtn) ambMciBtn.addEventListener("click", () => run(() => ambulancePost({action: "escalate_mci"})));
+const ambOosBtn = document.querySelector("#amb-oos-btn");
+if (ambOosBtn) ambOosBtn.addEventListener("click", () => run(() => ambulancePost({action: "toggle_oos"})));
 const ambNoteSend = document.querySelector("#amb-note-send");
 if (ambNoteSend) {
     ambNoteSend.addEventListener("click", () => {
@@ -1490,3 +1538,14 @@ ambGpsBtn.addEventListener("click", () => {
         {enableHighAccuracy: true, maximumAge: 3000, timeout: 10000}
     );
 });
+
+try {
+    const saved = sessionStorage.getItem("secverse_token_" + PORTAL_MODE);
+    if (saved) {
+        token = saved;
+        run(() => signIn()).catch(() => {
+            token = "";
+            try { sessionStorage.removeItem("secverse_token_" + PORTAL_MODE); } catch (_) {}
+        });
+    }
+} catch (_) {}

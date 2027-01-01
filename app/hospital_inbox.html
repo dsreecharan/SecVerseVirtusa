@@ -223,7 +223,7 @@
             </div>
             <div id="op-units-wrap" class="table-wrap">
               <table>
-                <thead><tr><th>Unit</th><th>Tier</th><th>Status</th><th>Speed</th><th>Assigned</th><th>ETA</th></tr></thead>
+                <thead><tr><th>Unit</th><th>Tier</th><th>Status</th><th>Speed</th><th>Assigned</th><th>ETA</th><th>Service</th></tr></thead>
                 <tbody id="op-units-body"></tbody>
               </table>
             </div>
@@ -264,8 +264,13 @@
               <select id="op-unit-select" aria-label="Assign ambulance unit"></select>
               <button id="op-dispatch-btn" type="button" class="primary">Dispatch unit</button>
               <button id="op-backup-btn" type="button">Add backup unit</button>
+              <button id="op-recall-btn" type="button">Recall unit</button>
               <button id="op-route-btn" type="button">Route hospital</button>
               <button id="op-clear-btn" type="button" class="danger">Clear call</button>
+            </div>
+            <div class="controls" style="margin-top:6px">
+              <select id="op-merge-select" aria-label="Duplicate incident to merge"></select>
+              <button id="op-merge-btn" type="button" class="secondary">Merge duplicate into selected</button>
             </div>
             <div id="op-note-list" class="note-log"></div>
             <div class="controls" style="margin-top:8px">
@@ -375,6 +380,7 @@
             <div class="controls" style="margin-top:6px">
               <button id="amb-backup-btn" type="button">Request ALS backup</button>
               <button id="amb-mci-btn" type="button" class="danger">MCI Alert</button>
+              <button id="amb-oos-btn" type="button" class="secondary">Set OOS</button>
             </div>
             <div id="amb-note-list" class="note-log"></div>
             <div class="controls" style="margin-top:8px">

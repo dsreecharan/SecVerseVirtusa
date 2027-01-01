@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QHBoxLayout, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from app.ambulance_sync import OfflineSyncOutbox
@@ -183,9 +184,10 @@ class AmbulanceDispatchWidget(QWidget):
         self.data = data
         self.relay_url = configuration[0] if configuration else ""
         self.operator_token = configuration[1] if configuration else ""
-        self.amb_tokens = local_ambulance_tokens(configuration) if configuration else {}
+        self.amb_tokens = self._resolve_ambulance_tokens(configuration)
         self.hosp_tokens = local_hospital_tokens(configuration) if configuration else {}
-        self.unit_id = next(iter(self.amb_tokens), "ALS-101")
+        env_uid = os.environ.get("SECVERSE_UNIT_ID", "").strip()
+        self.unit_id = env_uid if env_uid in self.amb_tokens else next(iter(self.amb_tokens), env_uid or "ALS-101")
         self.outbox = OfflineSyncOutbox(data)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="amb-sync")
         self.future = None
@@ -260,8 +262,24 @@ class AmbulanceDispatchWidget(QWidget):
         for b in (self.ack_btn, self.arrived_btn, self.contact_btn, self.transport_btn,
                   self.complete_btn, self.backup_btn, self.zoom_in_btn, self.zoom_out_btn):
             btn_row.addWidget(b)
+        self.oos_btn = self._btn("Set OOS", lambda: self.crew_action("toggle_oos"))
+        btn_row.addWidget(self.oos_btn)
         btn_row.addStretch()
         nav_layout.addLayout(btn_row)
+
+        mdt_row = QHBoxLayout()
+        mdt_row.addWidget(label("Destination ED", "Caption"))
+        self.hosp_combo = QComboBox()
+        mdt_row.addWidget(self.hosp_combo, 1)
+        self.set_hosp_btn = self._btn("Set ED", self._set_destination_hospital)
+        mdt_row.addWidget(self.set_hosp_btn)
+        self.note_input = QLineEdit()
+        self.note_input.setPlaceholderText("Radio / CAD note to Operator & receiving ED…")
+        self.note_input.setMaxLength(240)
+        self.note_send_btn = self._btn("Send note", self._send_radio_note)
+        mdt_row.addWidget(self.note_input, 2)
+        mdt_row.addWidget(self.note_send_btn)
+        nav_layout.addLayout(mdt_row)
         root.addWidget(nav_card)
 
         map_card, map_layout = card()
@@ -341,8 +359,28 @@ class AmbulanceDispatchWidget(QWidget):
         if self.outbox.queue_clinical_snapshot(self.unit_id, record, call_id):
             self.trigger_sync()
 
-    def crew_action(self, action: str) -> None:
-        self.outbox.queue_dispatch_action(self.unit_id, action)
+    @staticmethod
+    def _resolve_ambulance_tokens(configuration: tuple[str, str] | None) -> dict[str, str]:
+        tokens = local_ambulance_tokens(configuration) if configuration else {}
+        env_tok = os.environ.get("SECVERSE_AMBULANCE_TOKEN", "").strip()
+        env_uid = os.environ.get("SECVERSE_UNIT_ID", "").strip() or "ALS-101"
+        if env_tok and env_uid not in tokens:
+            tokens = {**tokens, env_uid: env_tok}
+        return tokens
+
+    def _set_destination_hospital(self) -> None:
+        hid = self.hosp_combo.currentData()
+        if hid:
+            self.crew_action("set_hospital", {"hospital_id": str(hid)})
+
+    def _send_radio_note(self) -> None:
+        txt = self.note_input.text().strip()
+        if txt:
+            self.crew_action("add_note", {"text": txt})
+            self.note_input.clear()
+
+    def crew_action(self, action: str, data: dict | None = None) -> None:
+        self.outbox.queue_dispatch_action(self.unit_id, action, data=data)
         _, cached = self.outbox.load_cached_dispatch(self.unit_id)
         pc, pa = self.outbox.pending_counts(self.unit_id)
         if cached:
@@ -353,7 +391,7 @@ class AmbulanceDispatchWidget(QWidget):
     def set_configuration(self, configuration: tuple[str, str] | None) -> None:
         self.relay_url = configuration[0] if configuration else ""
         self.operator_token = configuration[1] if configuration else ""
-        self.amb_tokens = local_ambulance_tokens(configuration) if configuration else {}
+        self.amb_tokens = self._resolve_ambulance_tokens(configuration)
         self.hosp_tokens = local_hospital_tokens(configuration) if configuration else {}
         self.trigger_sync()
 
@@ -421,7 +459,30 @@ class AmbulanceDispatchWidget(QWidget):
         dist = nav.get("distance_km")
         hosp_name = hosp.get("name") if hosp else "Pending hospital"
         eta_str = f" · ETA {eta} min ({dist} km)" if eta is not None else ""
-        self.nav_sub.setText(f"Destination ED: {hosp_name}{eta_str}")
+        if hosp and hosp.get("status") == "Divert":
+            self.nav_sub.setText(f"⚠ ED DIVERT ALERT: {hosp_name} is on Divert — select another open hospital below!")
+        else:
+            self.nav_sub.setText(f"Destination ED: {hosp_name}{eta_str}")
+        prev_hid = self.hosp_combo.currentData()
+        hospitals = (state or {}).get("hospitals") or []
+        self.hosp_combo.blockSignals(True)
+        self.hosp_combo.clear()
+        for h_item in hospitals:
+            if h_item.get("status") != "Divert":
+                self.hosp_combo.addItem(
+                    f"{h_item.get('name')} (ED {h_item.get('ed_beds_free', 0)} · {h_item.get('status')})",
+                    h_item.get("hospital_id"),
+                )
+        target_hid = (hosp or {}).get("hospital_id") or prev_hid
+        if target_hid:
+            idx = self.hosp_combo.findData(target_hid)
+            if idx >= 0:
+                self.hosp_combo.setCurrentIndex(idx)
+        self.hosp_combo.blockSignals(False)
+        self.set_hosp_btn.setEnabled(bool(call and self.hosp_combo.count() > 0))
+        self.note_send_btn.setEnabled(bool(call))
+        self.oos_btn.setText("Return to service" if status == "Out of Service" else "Set OOS")
+        self.oos_btn.setEnabled(status in {"Available", "Out of Service"})
         if call:
             ani = f" · Callback {call.get('caller_phone')}" if call.get("caller_phone") else ""
             ack = " · Crew ACK" if call.get("acknowledged") else " · Awaiting ACK"

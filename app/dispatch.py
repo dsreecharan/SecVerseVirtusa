@@ -533,6 +533,16 @@ class DispatchCenter:
             unit.route_distance_km = None
             unit.route_eta_min = None
             return True
+        if action == "toggle_oos":
+            if unit.status == "Out of Service":
+                unit.status = "Available"
+                unit.speed_kmh = 24.0 if self.auto_simulate else 0.0
+                return True
+            if unit.status == "Available":
+                unit.status = "Out of Service"
+                unit.speed_kmh = 0.0
+                return True
+            return False
         call = self.find_call(unit.assigned_call_id)
         if not call:
             return False
@@ -594,6 +604,15 @@ class DispatchCenter:
             if hospital := self.find_hospital(unit.target_hospital_id):
                 unit.lat, unit.lon = hospital.lat, hospital.lon
                 call.add_milestone("At Hospital", unit_id, hospital.name)
+            if unit.unit_id in call.backup_unit_ids and unit.unit_id != call.assigned_unit_id:
+                call.backup_unit_ids = [uid for uid in call.backup_unit_ids if uid != unit.unit_id]
+                unit.status = "Available"
+                unit.speed_kmh = 24.0 if self.auto_simulate else 0.0
+                unit.assigned_call_id = None
+                unit.target_hospital_id = None
+                unit.route_points = []
+                unit.hospital_route_points = []
+                return True
             return self.clear_call(call.call_id)
         if action == "set_hospital":
             if not hospital_id:
@@ -731,6 +750,69 @@ class DispatchCenter:
                 unit.route_eta_min = None
         return True
 
+    def recall_unit(self, call_id: str, unit_id: str | None = None) -> bool:
+        """Unassign/recall a dispatched unit back to Available without closing the incident."""
+        call = self.find_call(call_id)
+        if not call or call.status == "Cleared":
+            return False
+        target_uid = unit_id or call.assigned_unit_id
+        if not target_uid:
+            return False
+        if unit := self.find_unit(target_uid):
+            unit.status = "Available"
+            unit.speed_kmh = 24.0 if self.auto_simulate else 0.0
+            unit.assigned_call_id = None
+            unit.target_hospital_id = None
+            unit.scene_ticks = 0
+            unit.route_points = []
+            unit.hospital_route_points = []
+            unit.route_distance_km = None
+            unit.route_eta_min = None
+        if target_uid in call.backup_unit_ids:
+            call.backup_unit_ids = [uid for uid in call.backup_unit_ids if uid != target_uid]
+        elif target_uid == call.assigned_unit_id:
+            if call.backup_unit_ids:
+                call.assigned_unit_id = call.backup_unit_ids.pop(0)
+            else:
+                call.assigned_unit_id = None
+                call.status = "Queued"
+                call.acknowledged = False
+        call.add_milestone("Unit Recalled", target_uid, "Returned to service")
+        return True
+
+    def merge_calls(self, primary_call_id: str, duplicate_call_id: str) -> bool:
+        """Merge a duplicate 112 incident into the primary active call and close the duplicate."""
+        if primary_call_id == duplicate_call_id:
+            return False
+        primary = self.find_call(primary_call_id)
+        dup = self.find_call(duplicate_call_id)
+        if not primary or not dup or primary.status == "Cleared" or dup.status == "Cleared":
+            return False
+        if dup.caller_phone and dup.caller_phone != primary.caller_phone:
+            primary.add_note("Duplicate Caller", f"Merged {dup.call_id} callback {dup.caller_phone}: {dup.complaint}")
+        else:
+            primary.add_note("Duplicate Merge", f"Merged {dup.call_id}: {dup.complaint}")
+        primary.add_milestone("Merged Call", "operator", f"Merged duplicate {dup.call_id}")
+        dup.add_milestone("Cleared", "operator", f"Merged into {primary.call_id}")
+        return self.clear_call(dup.call_id)
+
+    def set_unit_out_of_service(self, unit_id: str, out_of_service: bool) -> bool:
+        """Place an idle unit Out of Service or return it to Available patrol."""
+        unit = self.find_unit(unit_id)
+        if not unit:
+            return False
+        if out_of_service:
+            if unit.status != "Available":
+                return False
+            unit.status = "Out of Service"
+            unit.speed_kmh = 0.0
+            return True
+        if unit.status == "Out of Service":
+            unit.status = "Available"
+            unit.speed_kmh = 24.0 if self.auto_simulate else 0.0
+            return True
+        return False
+
     def set_hospital_activation(
         self, call_id: str, *, ed_activation: str | None = None, ed_bay: str | None = None
     ) -> EmergencyCall | None:
@@ -833,7 +915,13 @@ class DispatchCenter:
         if not hospital:
             return None
         if status in {"Open", "Busy", "Divert"}:
+            prev = hospital.status
             hospital.status = status
+            if status == "Divert" and prev != "Divert":
+                for c in self.calls:
+                    if c.status != "Cleared" and c.hospital_id == hospital.hospital_id:
+                        c.add_milestone("ED Divert Alert", hospital.hospital_id, f"{hospital.name} went on Divert")
+                        c.add_note("Dispatch", f"ALERT: {hospital.name} placed ED on DIVERT — select alternate hospital.")
         if ed_beds_free is not None:
             hospital.ed_beds_free = max(0, min(999, int(ed_beds_free)))
         if icu_beds_free is not None:
