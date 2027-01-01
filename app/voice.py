@@ -154,19 +154,26 @@ class VoiceService:
 
     def route(self, audio: Utterance, source: str = "microphone",
               pre_transcribed: tuple | None = None) -> tuple[Reply, dict]:
+        from app.clinical.language import normalize_ems_transcript
+
         if audio.truncated:
             raise ValueError("The utterance exceeded the capture limit before speech ended.")
         began = monotonic()
         if pre_transcribed is not None:
-            output, text = pre_transcribed
+            output, extracted = pre_transcribed
         else:
             self.progress("Transcribing · microphone buffering")
             output = self.whisper.transcribe(audio.pcm)
-            _, text = extract_wake_command(output.text, self.settings.wake_phrase)
+            _, extracted = extract_wake_command(output.text, self.settings.wake_phrase)
+        text = normalize_ems_transcript(extracted)
         transcribed = monotonic()
+        asr_meta = {"model": "deepdml/faster-whisper-large-v3-turbo-ct2", **asdict(output)}
+        if text != extracted:
+            asr_meta["raw_text"] = extracted
+            asr_meta["normalized_text"] = text
         evidence = {
             "source": source, "captured_at": audio.captured_at, "transcribed_at": utc_now(),
-            "asr": {"model": "deepdml/faster-whisper-large-v3-turbo-ct2", **asdict(output)},
+            "asr": asr_meta,
         }
         verification = self.encounters.handle(text, evidence) if text else Reply("Please state the command or details.")
         if verification.operation == "closed" and self.models is not None:
@@ -184,12 +191,21 @@ class VoiceService:
         thread = getattr(self, "_clinical_thread", None)
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)
+        if getattr(self, "whisper", None) is not None and hasattr(self.whisper, "model"):
+            del self.whisper.model
         if self.models is not None:
             self.models.clear_cached_transcript()
         for attr in ("whisper", "models", "vad", "wake", "piper"):
             if hasattr(self, attr):
                 setattr(self, attr, None)
         gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     def export(self, encounter_id: str | None = None) -> Export:
         target = encounter_id or self.encounters.last_id

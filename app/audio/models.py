@@ -267,10 +267,21 @@ class Piper:
 
     def play_interruptible(self, text: str, cancel: Event, *, device: int | None = None,
                            on_level=None, on_tick=None) -> Playback:
+        import inspect
+        import time
+        import numpy as np
         import sounddevice as sd
 
         with wave.open(io.BytesIO(self.reply_wave_bytes(text)), "rb") as wav:
             rate, pcm = wav.getframerate(), wav.readframes(wav.getnframes())
+        far_16k = np.frombuffer(pcm, dtype=np.int16)
+        if rate != 16000 and len(far_16k) > 1:
+            target_len = max(1, int(round(len(far_16k) * 16000 / rate)))
+            far_16k = np.interp(
+                np.linspace(0.0, len(far_16k) - 1, target_len),
+                np.arange(len(far_16k)),
+                far_16k.astype(np.float32),
+            ).astype(np.int16)
         first_tick = None
         last_level = 0.0
         position = 0
@@ -298,12 +309,34 @@ class Piper:
             host = sd.query_devices(device, "output")["hostapi"]
             if "WASAPI" in sd.query_hostapis(host)["name"]:
                 extra = sd.WasapiSettings(auto_convert=True)
+        accepts_far = False
+        if on_tick is not None:
+            try:
+                sig = inspect.signature(on_tick)
+                accepts_far = any(
+                    p.kind in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.VAR_POSITIONAL,
+                    )
+                    for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                accepts_far = False
+        started_at = time.monotonic()
         with sd.RawOutputStream(samplerate=rate, channels=1, dtype="int16", blocksize=round(rate * .02),
                                 device=device, extra_settings=extra, callback=render,
                                 finished_callback=finished.set) as stream:
             while not finished.wait(.04):
                 if on_tick is not None:
-                    on_tick()
+                    if accepts_far and len(far_16k) > 0:
+                        end_idx = min(len(far_16k), max(1280, int((time.monotonic() - started_at) * 16000)))
+                        start_idx = max(0, end_idx - 1280)
+                        on_tick(far_16k[start_idx:end_idx])
+                    elif accepts_far:
+                        on_tick(None)
+                    else:
+                        on_tick()
                 if cancel.is_set():
                     stream.abort()
                     break
@@ -389,3 +422,32 @@ class Silero:
         probability, self.hidden, self.cell = self.model.run(
             None, {"input": samples, "h": self.hidden, "c": self.cell, "sr": np.array(RATE, dtype=np.int64)})
         return float(probability.item())
+
+
+def play_chime(kind: str = "wake", *, device: int | None = None) -> None:
+    """Play a gentle, non-blocking audio cue for wake activation or confirmed actions."""
+    from threading import Thread
+
+    def _run() -> None:
+        try:
+            import numpy as np
+            import sounddevice as sd
+
+            rate = 16000
+            freq_a, freq_b = (523.25, 783.99) if kind == "wake" else (659.25, 880.0)
+            dur_a = int(rate * 0.065)
+            dur_b = int(rate * 0.090)
+            t_a = np.linspace(0.0, dur_a / rate, dur_a, endpoint=False)
+            t_b = np.linspace(0.0, dur_b / rate, dur_b, endpoint=False)
+            env_a = np.sin(np.pi * np.arange(dur_a) / max(1, dur_a - 1))
+            env_b = np.sin(np.pi * np.arange(dur_b) / max(1, dur_b - 1))
+            tone = np.concatenate([
+                0.08 * env_a * np.sin(2.0 * np.pi * freq_a * t_a),
+                0.09 * env_b * np.sin(2.0 * np.pi * freq_b * t_b),
+            ])
+            pcm = np.clip(tone * 32767.0, -32767, 32767).astype(np.int16)
+            sd.play(pcm, samplerate=rate, device=device, blocking=False)
+        except Exception:
+            pass
+
+    Thread(target=_run, daemon=True).start()

@@ -114,3 +114,47 @@ def stated_time(text: str, reference: dict | None = None) -> dict:
     if journey:
         return {"clinical_time": None, "time_source": "journey_relative", "time_expression": journey[0]}
     return {"clinical_time": None, "time_source": "unknown"}
+
+
+
+def normalize_ems_transcript(text: str) -> str:
+    """Normalize high-frequency EMS ASR phonetic slips before clinical/command parsing."""
+    import re
+
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return cleaned
+
+    rules: tuple[tuple[re.Pattern[str], str], ...] = (
+        # Observed EMS equipment / catheter / command ASR slips
+        (re.compile(r"\btrunk\s+kits\b", re.IGNORECASE), "tourniquets"),
+        (re.compile(r"\btrunk\s+kit\b", re.IGNORECASE), "tourniquet"),
+        (re.compile(r"\bturn\s+kits\b", re.IGNORECASE), "tourniquets"),
+        (re.compile(r"\bturn\s+kit\b", re.IGNORECASE), "tourniquet"),
+        (re.compile(r"\btorn\s+kit\b", re.IGNORECASE), "tourniquet"),
+        (re.compile(r"\bI\.?\s*O\.?\s+lanes?\b", re.IGNORECASE), "I.O. line"),
+        (re.compile(r"\beye\s*oh\s+l(?:ane|ine)\b", re.IGNORECASE), "I.O. line"),
+        (re.compile(r"\bI\.?\s*V\.?\s+lanes?\b", re.IGNORECASE), "I.V. line"),
+        (re.compile(r"\bpendering\b", re.IGNORECASE), "pending"),
+        (re.compile(r"\bnalox\s*zone\b|\bna\s+lock\s+zone\b", re.IGNORECASE), "naloxone"),
+        (re.compile(r"\bam\s+bu\s+bag\b|\bambou\s+bag\b", re.IGNORECASE), "ambu bag"),
+        # Whisper splits "102" in vitals into "1 or 2" (strictly single-digit second token in vital context)
+        (
+            re.compile(
+                r"\b((?:heart\s+rate|pulse(?:\s+rate)?|hr|spo2|oxygen\s+saturation)"
+                r"(?:\s+(?:is|was|at|of|to))?\s+)1\s+or\s+([0-9])\b",
+                re.IGNORECASE,
+            ),
+            r"\g<1>10\2",
+        ),
+        # Bare leading 24-hour military clock "1210, A splint..." -> "At 12:10, A splint..."
+        (
+            re.compile(r"^([01]\d|2[0-3])([0-5]\d)\s*[,;:\-]\s+"),
+            r"At \1:\2, ",
+        ),
+    )
+
+    updated = cleaned
+    for pattern, replacement in rules:
+        updated = pattern.sub(replacement, updated)
+    return re.sub(r"\s{2,}", " ", updated).strip()

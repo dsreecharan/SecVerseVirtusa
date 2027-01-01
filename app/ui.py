@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from app.encounters import PENDING, describe, utterance_capture_times
 from app.handover_transfer import LOCAL_RELAY_CREDENTIALS, transfer_configuration
 from app.reporting import clinical_clock, timeline_order
-from app.settings import Settings, save_execution_mode
+from app.settings import Settings, load_preferences, save_execution_mode, save_preferences
 from app.storage import Store
 from app.transfer_relay import RelayServer, RelayStore
 from app.transfer_ui import TransferPanel
@@ -154,10 +154,19 @@ class Window(QMainWindow):
         super().__init__()
         self.settings = settings
         self.preferences = QSettings(str(settings.data / "appearance.ini"), QSettings.Format.IniFormat)
-        self.theme_name = self.preferences.value("theme", "Dark")
+        saved_prefs = load_preferences(settings.data)
+        self.theme_name = str(saved_prefs.get("theme") or self.preferences.value("theme", "Dark"))
         if self.theme_name not in THEMES:
             self.theme_name = "Dark"
-        self.reduced_motion = self.preferences.value("reduced_motion", False, type=bool)
+        if "reduced_motion" in saved_prefs:
+            self.reduced_motion = bool(saved_prefs["reduced_motion"])
+        else:
+            self.reduced_motion = self.preferences.value("reduced_motion", False, type=bool)
+        self._saved_mic_name = str(saved_prefs.get("microphone_name") or "")
+        self._saved_speaker_name = str(saved_prefs.get("speaker_name") or "")
+        self._mic_restored = False
+        self._speaker_restored = False
+        self._notice_is_feedback = False
         self.theme = THEMES[self.theme_name]
         self.current = None
         self.preview_samples = None
@@ -191,6 +200,9 @@ class Window(QMainWindow):
         self.wake_timer = QTimer(self)
         self.wake_timer.setSingleShot(True)
         self.wake_timer.timeout.connect(self.refresh_voice)
+        self.feedback_timer = QTimer(self)
+        self.feedback_timer.setSingleShot(True)
+        self.feedback_timer.timeout.connect(self._clear_feedback)
         self.documents = QThreadPool(self)
         self.documents.setMaxThreadCount(2)
         self.documents.setExpiryTimeout(4000)
@@ -384,6 +396,7 @@ class Window(QMainWindow):
         self.theme = THEMES[self.theme_name]
         self.preferences.setValue("theme", self.theme_name)
         self.preferences.setValue("reduced_motion", self.reduced_motion)
+        save_preferences(self.settings.data, theme=self.theme_name, reduced_motion=self.reduced_motion)
         if self.reduced_motion:
             self.finish_transition()
             self.move_nav_marker(self.stack.currentIndex(), animate=False)
@@ -850,22 +863,26 @@ class Window(QMainWindow):
         self.inputs, self.outputs = QComboBox(), QComboBox()
         self.inputs.addItem("Default Windows input", None)
         self.outputs.addItem("Default Windows output", None)
-        self.inputs.currentIndexChanged.connect(lambda: self.worker.submit("microphone", self.inputs.currentData()))
-        self.outputs.currentIndexChanged.connect(lambda: self.worker.submit("speaker", self.outputs.currentData()))
+        self.inputs.currentIndexChanged.connect(self._on_microphone_selected)
+        self.outputs.currentIndexChanged.connect(self._on_speaker_selected)
         self.mic_enabled = QCheckBox("Enable wake-word listening")
         self.mic_enabled.setChecked(listen)
         self.mic_enabled.toggled.connect(self.set_microphone)
         self.continuous_voice = QCheckBox("Continuous hands-free conversation (ChatGPT mode)")
         self.continuous_voice.setChecked(self.settings.continuous_conversation)
-        self.continuous_voice.toggled.connect(lambda checked: self.worker.submit("continuous_mode", checked))
+        self.continuous_voice.toggled.connect(self._on_continuous_toggled)
         self.barge_in_enabled = QCheckBox("Interrupt AI replies by speaking (barge-in)")
         self.barge_in_enabled.setChecked(self.settings.barge_in)
-        self.barge_in_enabled.toggled.connect(lambda checked: self.worker.submit("barge_in", checked))
-        suppression = "WebRTC noise suppression active" if self.settings.noise_suppression else "Bypassed (--raw-mic)"
+        self.barge_in_enabled.toggled.connect(self._on_barge_in_toggled)
+        self.bystander_filter_cb = QCheckBox("Suppress quiet bystander chatter (hands-free)")
+        self.bystander_filter_cb.setChecked(self.settings.bystander_filter)
+        self.bystander_filter_cb.toggled.connect(self._on_bystander_toggled)
+        suppression = "WebRTC AEC + noise suppression active" if self.settings.noise_suppression else "Bypassed (--raw-mic)"
         self.make_settings_grid(audio_layout, (("Microphone", self.inputs), ("Speaker", self.outputs),
                                                ("Voice capture", self.mic_enabled),
                                                ("Conversation", self.continuous_voice),
                                                ("Barge-in", self.barge_in_enabled),
+                                               ("Bystander filter", self.bystander_filter_cb),
                                                ("Audio filter", label(suppression)),
                                                ("Wake phrase", label(self.settings.wake_phrase))))
         layout.addWidget(audio)
@@ -1047,7 +1064,46 @@ class Window(QMainWindow):
         self.worker.submit("toggle_mic", enabled)
         self.refresh_voice()
 
+    def _on_microphone_selected(self) -> None:
+        index = self.inputs.currentData()
+        name = "" if index is None else self.inputs.currentText().split("  •  ")[0]
+        save_preferences(self.settings.data, microphone_name=name)
+        self.worker.submit("microphone", index)
+
+    def _on_speaker_selected(self) -> None:
+        index = self.outputs.currentData()
+        name = "" if index is None else self.outputs.currentText().split("  •  ")[0]
+        save_preferences(self.settings.data, speaker_name=name)
+        self.worker.submit("speaker", index)
+
+    def _on_continuous_toggled(self, checked: bool) -> None:
+        save_preferences(self.settings.data, continuous_conversation=bool(checked))
+        self.worker.submit("continuous_mode", checked)
+
+    def _on_barge_in_toggled(self, checked: bool) -> None:
+        save_preferences(self.settings.data, barge_in=bool(checked))
+        self.worker.submit("barge_in", checked)
+
+    def _on_bystander_toggled(self, checked: bool) -> None:
+        save_preferences(self.settings.data, bystander_filter=bool(checked))
+        self.worker.submit("bystander_filter", checked)
+
+    def _clear_feedback(self) -> None:
+        if self._notice_is_feedback:
+            self._notice_is_feedback = False
+            self.notice.hide()
+
+    def show_feedback(self, message: str, duration_ms: int = 3200) -> None:
+        self._notice_is_feedback = True
+        self.warning.setText(message)
+        self.warning.setStyleSheet(f"color: {self.theme['accent']}; font-weight: 600;")
+        self.notice.show()
+        self.feedback_timer.start(duration_ms)
+
     def show_problem(self, message: str) -> None:
+        self._notice_is_feedback = False
+        self.feedback_timer.stop()
+        self.warning.setStyleSheet(f"color: {self.theme.get('warning', self.theme['accent'])};")
         self.warning.setText(message)
         self.notice.show()
 
@@ -1222,15 +1278,25 @@ class Window(QMainWindow):
 
     def toggle_pause_encounter(self) -> None:
         paused = bool(self.current and self.current["status"] == "paused")
+        self.show_feedback("Resuming encounter…" if paused else "Pausing encounter…")
         self.submit_manual("resume documentation" if paused else "pause documentation")
 
     def handle_close_button(self) -> None:
         closing = bool(self.current and self.current.get("close_requested"))
+        self.show_feedback("Closing encounter…" if closing else "Preparing encounter close…")
         self.submit_manual("confirm close" if closing else "close encounter")
 
     def review_selected(self, intent: str, speak_reply: bool) -> None:
         _, event = self.timeline_selection()
         event_id = event["id"] if event else None
+        labels = {
+            "confirm": "Confirming selected entry…",
+            "confirm_all": "Confirming all pending entries…",
+            "reject": "Rejecting entry…",
+            "defer": "Skipping entry to deferred queue…",
+            "readback": "Reading back pending entries…",
+        }
+        self.show_feedback(labels.get(intent, f"Applying {intent}…"))
         self.worker.submit("manual_review", (event_id, intent, speak_reply))
 
     def animate_vital(self, widget: QLabel) -> None:
@@ -1573,8 +1639,20 @@ class Window(QMainWindow):
         self.system_info.setText("  ·  ".join(parts) if parts else "Hardware snapshot unavailable")
         self._populate_audio_combo(self.inputs, "Default Windows input",
                                    payload.get("audio_inputs", []), self.settings.microphone)
+        if not self._mic_restored and self._saved_mic_name:
+            for i in range(1, self.inputs.count()):
+                if self.inputs.itemText(i).split("  •  ")[0] == self._saved_mic_name:
+                    self.inputs.setCurrentIndex(i)
+                    break
+        self._mic_restored = True
         self._populate_audio_combo(self.outputs, "Default Windows output",
                                    payload.get("audio_outputs", []), self.settings.speaker)
+        if not self._speaker_restored and self._saved_speaker_name:
+            for i in range(1, self.outputs.count()):
+                if self.outputs.itemText(i).split("  •  ")[0] == self._saved_speaker_name:
+                    self.outputs.setCurrentIndex(i)
+                    break
+        self._speaker_restored = True
 
     def export_current(self) -> None:
         self.report_status.setText("Generating handover…")

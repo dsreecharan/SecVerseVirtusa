@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import ssl
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -299,24 +300,63 @@ class RelayStore:
 class RelayServer(ThreadingHTTPServer):
     def __init__(self, port: int, store: RelayStore, sender_token: str, hospital_tokens: dict[str, str],
                  allowed_host: str | None = None, *, desktop_data: Path | None = None,
-                 live_network: bool = False):
+                 live_network: bool = False, tls_cert: Path | None = None, tls_key: Path | None = None):
         tokens = [sender_token, *hospital_tokens.values()]
         if hospital_tokens.keys() != FACILITIES.keys() or len(set(tokens)) != len(tokens) or any(
                 not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token) for token in tokens):
             raise ValueError("Configure one distinct demo access token for each role.")
+        if bool(tls_cert) != bool(tls_key):
+            raise ValueError("Configure both tls_cert and tls_key together.")
         self.store = store
         self.tokens = {"sender": sender_token, **hospital_tokens}
         self.desktop_data = desktop_data
         self.live_network = live_network
         self.dispatch_lock = Lock()
+        self._auth_lock = Lock()
+        self._auth_failures: dict[str, list[float]] = {}
+        self.tls_enabled = False
         self.dispatch = DispatchCenter.demo()
         self._last_step = monotonic()
         tile_dir = (desktop_data / "map_tiles") if desktop_data else (store.path.parent / "map_tiles")
         self.tile_cache = TileCache(tile_dir)
         super().__init__(("127.0.0.1", port), RelayHandler)
+        if tls_cert and tls_key:
+            cert_path = Path(tls_cert).resolve()
+            key_path = Path(tls_key).resolve()
+            if not cert_path.is_file() or not key_path.is_file():
+                self.server_close()
+                raise FileNotFoundError("Configured TLS certificate or key file does not exist.")
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            self.socket = ctx.wrap_socket(self.socket, server_side=True)
+            self.tls_enabled = True
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
         if allowed_host:
             self.hosts.add(allowed_host.lower())
+
+    def check_auth_rate_limit(self, client_ip: str, *, window_s: float = 60.0, max_failures: int = 10) -> None:
+        cutoff = monotonic() - window_s
+        with self._auth_lock:
+            recent = [ts for ts in self._auth_failures.get(client_ip, []) if ts >= cutoff]
+            if recent:
+                self._auth_failures[client_ip] = recent
+            else:
+                self._auth_failures.pop(client_ip, None)
+            if len(recent) >= max_failures:
+                raise RelayError(429, "Too many unauthorized attempts. Wait 60 seconds.")
+
+    def record_auth_failure(self, client_ip: str, *, window_s: float = 60.0) -> None:
+        now = monotonic()
+        cutoff = now - window_s
+        with self._auth_lock:
+            recent = [ts for ts in self._auth_failures.get(client_ip, []) if ts >= cutoff]
+            recent.append(now)
+            self._auth_failures[client_ip] = recent
+
+    def clear_auth_failures(self, client_ip: str) -> None:
+        with self._auth_lock:
+            self._auth_failures.pop(client_ip, None)
 
     def _serialize_dispatch(self) -> dict:
         return {
@@ -546,6 +586,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
                          "img-src 'self' blob: data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
@@ -567,11 +608,15 @@ class RelayHandler(BaseHTTPRequestHandler):
                 "/inbox.css": ("hospital_inbox.css", "text/css; charset=utf-8"),
             }[path]
             return kind, Path(__file__).with_name(name).read_bytes(), None
+        client_ip = str(self.client_address[0] if self.client_address else "unknown")
+        self.server.check_auth_rate_limit(client_ip)
         supplied = self.headers.get("Authorization", "").encode()
         role = next((key for key, token in self.server.tokens.items()
                      if hmac.compare_digest(supplied, f"Bearer {token}".encode())), None)
         if role is None:
+            self.server.record_auth_failure(client_ip)
             raise RelayError(401, "Enter an authorized demo access token.")
+        self.server.clear_auth_failures(client_ip)
         store = self.server.store
         parts = path.strip("/").split("/")
         if self.command == "GET" and parts == ["api", "session"]:
@@ -662,7 +707,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Serve the synthetic relay behind a trusted HTTPS proxy.")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--database", type=Path, default=Path("data/handover-relay/relay.sqlite3"))
+    parser.add_argument("--tls-cert", type=Path, default=None)
+    parser.add_argument("--tls-key", type=Path, default=None)
     args = parser.parse_args()
+    if bool(args.tls_cert) != bool(args.tls_key):
+        parser.error("Provide both --tls-cert and --tls-key to enable TLS.")
     try:
         key = bytes.fromhex(os.environ["SECVERSE_RELAY_DATA_KEY"])
         sender = os.environ["SECVERSE_RELAY_TOKEN"]
@@ -675,8 +724,10 @@ def main() -> None:
     args.database.parent.mkdir(parents=True, exist_ok=True)
     try:
         with RelayServer(args.port, RelayStore(args.database, key), sender, hospitals,
-                         os.environ.get("SECVERSE_RELAY_HOST")) as server:
-            print(f"Synthetic handover relay listening on 127.0.0.1:{server.server_port}", flush=True)
+                         os.environ.get("SECVERSE_RELAY_HOST"),
+                         tls_cert=args.tls_cert, tls_key=args.tls_key) as server:
+            scheme = "https" if server.tls_enabled else "http"
+            print(f"Synthetic handover relay listening on {scheme}://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         pass

@@ -405,3 +405,143 @@ def test_skip_compound_utterances_bargein_confirm_and_ui_buttons(tmp_path, monke
         assert enc.active() is not None and enc.active()["status"] == "active"
     finally:
         win.close()
+
+
+
+def test_ems_phonetic_asr_normalizer_and_non_range_safety(ems):
+    from app.clinical.language import normalize_ems_transcript
+
+    # Real session ASR slips
+    assert normalize_ems_transcript("Trunk kit apply to left leg") == "tourniquet apply to left leg"
+    assert normalize_ems_transcript("Midazolam 5 mg pushed via the I.O. Lane.") == "Midazolam 5 mg pushed via the I.O. line."
+    assert normalize_ems_transcript("Heart rate is 1 or 2 beats per minute") == "Heart rate is 102 beats per minute"
+    assert normalize_ems_transcript("Read Back Pendering Entries") == "Read Back pending Entries"
+    assert normalize_ems_transcript("1210, A splint was applied to the right wrist") == "At 12:10, A splint was applied to the right wrist"
+
+    # Must NOT alter genuine ambiguous ranges
+    assert normalize_ems_transcript("Glucose is 5 or 15 mmol/L.") == "Glucose is 5 or 15 mmol/L."
+
+    # Verify normalized utterances extract clean structured EMS events
+    tq = ems.handle(normalize_ems_transcript("Trunk kit apply to left leg."))
+    assert tq.review_target is not None
+    assert ems.active()["events"][-1]["kind"] == "procedure"
+    assert ems.active()["events"][-1]["fields"]["laterality"] == "left"
+
+    hr = ems.handle(normalize_ems_transcript("Heart rate is 1 or 2 beats per minute."))
+    assert ems.active()["events"][-1]["fields"]["value"] == "102"
+    assert ems.active()["events"][-1]["unresolved"] == []
+
+
+def test_hands_free_bystander_filter_and_preferences(tmp_path):
+    from types import SimpleNamespace
+
+    from app.audio.capture import Utterance
+    from app.settings import load_preferences, save_preferences
+    from app.worker import Worker
+
+    save_preferences(
+        tmp_path,
+        execution_mode="cpu",
+        continuous_conversation=False,
+        barge_in=False,
+        bystander_filter=True,
+        microphone_name="Headset (Test)",
+        speaker_name="Speaker (Test)",
+        theme="Light",
+        reduced_motion=True,
+    )
+    loaded = load_preferences(tmp_path)
+    assert loaded["execution_mode"] == "cpu"
+    assert loaded["bystander_filter"] is True
+    assert loaded["microphone_name"] == "Headset (Test)"
+    assert loaded["theme"] == "Light"
+
+    enc = Encounters(Store(tmp_path), lambda _: [])
+    enc.start()
+    settings = Settings(tmp_path, tmp_path, bystander_filter=True)
+    worker = Worker(settings, listen=True)
+    worker.segmenter = SimpleNamespace(reset=lambda: None, started=False)
+    worker.standby_segmenter = SimpleNamespace(reset=lambda: None)
+    worker.responder_rms = 1800.0
+    quiet_pcm = np.full(RATE, 120, dtype=np.int16)  # ~120 RMS (< 28% of responder 1800 RMS)
+
+    # Bystander fragment ("The Doors.") should be suppressed cleanly without mutating the encounter
+    worker.service = SimpleNamespace(
+        encounters=enc,
+        wake=SimpleNamespace(reset=lambda: None),
+        whisper=SimpleNamespace(
+            transcribe=lambda _pcm: SimpleNamespace(
+                text="The Doors.",
+                segments=({"text": "The Doors.", "avg_logprob": -0.75},),
+                elapsed_ms=20,
+                device="cpu / int8",
+            )
+        ),
+        route=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("Bystander speech should not reach route()")),
+    )
+    worker.process(Utterance(quiet_pcm, utc_now(), speech_end_tick=0.0))
+    assert enc.active()["events"] == []
+
+    # Even if spoken quietly, a clinical command ("Confirm.") must NOT be suppressed
+    routed = []
+    worker.service = SimpleNamespace(
+        encounters=enc,
+        wake=SimpleNamespace(reset=lambda: None),
+        whisper=SimpleNamespace(
+            transcribe=lambda _pcm: SimpleNamespace(
+                text="Confirm.",
+                segments=({"text": "Confirm.", "avg_logprob": -0.2},),
+                elapsed_ms=15,
+                device="cpu / int8",
+            )
+        ),
+        route=lambda utt, source="microphone", pre_transcribed=None: (
+            routed.append(pre_transcribed[1]) or (enc.handle("Confirm."), {"text": "Confirm."})
+        ),
+    )
+    worker.process(Utterance(quiet_pcm, utc_now(), speech_end_tick=0.0))
+    assert routed == ["Confirm."]
+
+
+def test_webrtc_reference_aec_accepts_far_end():
+    proc = MicrophoneProcessing()
+    t = np.linspace(0.0, 0.08, CHUNK, endpoint=False)
+    far = (np.sin(2.0 * np.pi * 440.0 * t) * 5000.0).astype(np.int16)
+    near = (far * 0.6 + np.sin(2.0 * np.pi * 220.0 * t) * 2000.0).astype(np.int16)
+    out = proc.process(Frame(near, utc_now()), far=far)
+    assert out.pcm.shape == (CHUNK,)
+    assert out.pcm.dtype == np.int16
+
+
+def test_relay_security_headers_tls_pairing_and_rate_limit(tmp_path):
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    from app.transfer_relay import RelayServer, RelayStore
+
+    store = RelayStore(tmp_path / "relay.sqlite3", bytes.fromhex("11" * 32))
+    sender = "s" * 32
+    hospitals = {"demo-fhir": "f" * 32, "demo-pdf": "p" * 32}
+
+    with pytest.raises(ValueError, match="tls_cert"):
+        RelayServer(0, store, sender, hospitals, tls_cert=tmp_path / "cert.pem")
+
+    with RelayServer(0, store, sender, hospitals) as server:
+        from threading import Thread
+
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with urlopen(url + "/") as resp:
+                assert resp.headers.get("X-Frame-Options") == "DENY"
+                assert "frame-ancestors 'none'" in (resp.headers.get("Content-Security-Policy") or "")
+
+            for expected in ([401] * 10 + [429]):
+                req = Request(url + "/api/session", headers={"Authorization": "Bearer wrong-token"})
+                with pytest.raises(HTTPError) as exc:
+                    urlopen(req)
+                assert exc.value.code == expected
+        finally:
+            server.shutdown()
+            thread.join(timeout=2.0)

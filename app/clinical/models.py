@@ -57,7 +57,8 @@ class ClinicalModels:
             try:
                 tokenizer = AutoTokenizer.from_pretrained(local, local_files_only=True, trust_remote_code=False)
                 model = AutoModelForTokenClassification.from_pretrained(
-                    local, local_files_only=True, trust_remote_code=False, use_safetensors=True).eval()
+                    local, local_files_only=True, trust_remote_code=False, use_safetensors=True,
+                    low_cpu_mem_usage=False).eval()
                 tokenizer.model_max_length = min(tokenizer.model_max_length, model.config.max_position_embeddings)
                 runner = pipeline("token-classification", model=model, tokenizer=tokenizer,
                                   aggregation_strategy="first", device=pipeline_device)
@@ -87,18 +88,21 @@ class ClinicalModels:
         return str(local.get("version") or "local checkpoint")
 
     def extract(self, text: str) -> list[Entity]:
+        import torch
+
         if self._last_extraction and text == self._last_extraction[0]:
             return list(self._last_extraction[1])
         entities = []
-        for kind, (runner, version) in self.pipelines.items():
-            for match in runner(text, stride=32):
-                start, end = int(match["start"]), int(match["end"])
-                entities.append(Entity(kind, str(match["entity_group"]), text[start:end], start, end,
-                                       CLINICAL_MODELS[kind], version, float(match["score"])))
-        if self.findings is not None:
-            for span in self.findings(text).ents:
-                entities.append(Entity("finding", span.label_, span.text, span.start_char, span.end_char,
-                                       CLINICAL_MODELS["finding"], self.findings_version))
+        with torch.inference_mode():
+            for kind, (runner, version) in self.pipelines.items():
+                for match in runner(text, stride=32):
+                    start, end = int(match["start"]), int(match["end"])
+                    entities.append(Entity(kind, str(match["entity_group"]), text[start:end], start, end,
+                                           CLINICAL_MODELS[kind], version, float(match["score"])))
+            if self.findings is not None:
+                for span in self.findings(text).ents:
+                    entities.append(Entity("finding", span.label_, span.text, span.start_char, span.end_char,
+                                           CLINICAL_MODELS["finding"], self.findings_version))
         entities.sort(key=lambda entity: (entity.start, entity.end, entity.kind))
         self._last_extraction = text, tuple(entities)
         return entities

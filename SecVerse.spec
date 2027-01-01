@@ -19,7 +19,7 @@ for package in metadata:
     data += copy_metadata(package)
 hidden = ['transformers.models.bert.modeling_bert', 'transformers.models.bert.tokenization_bert_fast',
           'transformers.pipelines.token_classification', 'spacy.lang.en', 'spacy_alignments',
-          'spacy_alignments.tokenizations']
+          'spacy_alignments.tokenizations', 'pywebrtc_audio', 'pywebrtc_audio._webrtc_audio']
 hidden += collect_submodules('spacy_transformers', filter=lambda module: '.tests' not in module)
 
 analysis = Analysis(
