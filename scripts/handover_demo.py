@@ -91,6 +91,8 @@ def main() -> int:
     mode.add_argument("--desktop-only", action="store_true")
     mode.add_argument("--hospital-token", choices=FACILITIES, help="Display a receiving hospital access token.")
     mode.add_argument("--ambulance-token", choices=UNIT_IDS, help="Display an ambulance MDT unit access token.")
+    parser.add_argument("--demo-cad", action="store_true",
+                        help="Seed pre-assigned simulated CAD traffic instead of clean standby units.")
     args = parser.parse_args()
     port = args.port if args.port is not None else (8766 if args.handover_local else 8765)
     if not 1 <= port <= 65535:
@@ -130,7 +132,8 @@ def main() -> int:
         store = RelayStore(root / "relay.sqlite3", bytes.fromhex(auth["key"]))
         with RelayServer(port, store, auth["sender"], auth["hospitals"],
                          args.public_host, desktop_data=desktop, live_network=True,
-                         bind_host=args.bind, ambulance_tokens=auth["ambulances"]) as server:
+                         bind_host=args.bind, ambulance_tokens=auth["ambulances"],
+                         production=not args.demo_cad) as server:
             describe_launch(url)
             if args.relay_only:
                 server.serve_forever()
@@ -153,8 +156,10 @@ def main() -> int:
 
 
 def describe_launch(url: str) -> None:
-    print(f"SecVerse Cloud Portal (Operator · Ambulance MDT · Hospital)  {url}/", flush=True)
-    print("Open Hospital exchange in SecVerse to copy role access tokens.", flush=True)
+    print(f"SecVerse Role Web Launcher:  {url}/", flush=True)
+    print(f"  1) 112 Operator Web App:   {url}/operator", flush=True)
+    print(f"  2) Hospital ED Web App:    {url}/hospital", flush=True)
+    print("Copy role tokens from SecVerse Desktop -> Hospital exchange / 112 Dispatch.", flush=True)
 
 
 if __name__ == "__main__":

@@ -453,7 +453,7 @@ class RelayServer(ThreadingHTTPServer):
             self.audit_log.addHandler(handler)
             self.audit_log.propagate = False
         saved_dispatch = store.load_dispatch_state()
-        if saved_dispatch:
+        if saved_dispatch and (not production or saved_dispatch.get("production_mode")):
             saved_style = saved_dispatch.get("map_style")
             if isinstance(saved_style, str) and saved_style in TILE_STYLES:
                 self.map_style = saved_style

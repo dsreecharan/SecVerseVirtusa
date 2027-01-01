@@ -814,6 +814,7 @@ class Window(QMainWindow):
                 0, store, auth["sender"], auth["hospitals"],
                 desktop_data=self.settings.data, live_network=True,
                 ambulance_tokens=auth.get("ambulances"),
+                production=os.environ.get("SECVERSE_DEMO_CAD") != "1",
             )
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()

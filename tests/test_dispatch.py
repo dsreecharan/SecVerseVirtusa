@@ -955,3 +955,43 @@ def test_oos_recall_merge_divert_warning_and_remote_ambulance_env_token(tmp_path
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_clean_manual_startup_discards_stale_demo_simulation(tmp_path):
+    from threading import Thread
+    import requests
+    from app.dispatch import DispatchCenter
+    from app.transfer_relay import RelayServer, RelayStore
+    from scripts.handover_demo import credentials
+
+    root = tmp_path / "relay_stale"
+    root.mkdir()
+    desktop = tmp_path / "desktop_stale"
+    desktop.mkdir()
+    auth = credentials(root)
+    db_path = root / "relay.sqlite3"
+    key = bytes.fromhex(auth["key"])
+
+    # Simulate an old demo session that saved production_mode=False with pre-assigned fake calls
+    store_old = RelayStore(db_path, key)
+    store_old.save_dispatch_state(DispatchCenter.demo().to_dict())
+
+    # Clean app startup (production=True) MUST discard simulated fake assignments and keep all units on Standby
+    store_clean = RelayStore(db_path, key)
+    with RelayServer(
+        0, store_clean, auth["sender"], auth["hospitals"],
+        ambulance_tokens=auth["ambulances"], desktop_data=desktop, live_network=False, production=True,
+    ) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            op_h = {"Authorization": f"Bearer {auth['sender']}"}
+            with requests.Session() as s:
+                s.trust_env = False
+                st = s.get(f"{url}/api/operator/state", headers=op_h, timeout=5).json()["dispatch"]
+                assert st["calls"] == []
+                assert all(u["status"] == "Available" and u["assigned_call_id"] is None for u in st["ambulances"])
+        finally:
+            server.shutdown()
+            thread.join()

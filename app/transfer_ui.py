@@ -107,10 +107,10 @@ class TransferPanel(QWidget):
     def build_inbox(self):
         inbox, layout = card()
         heading = QHBoxLayout()
-        heading.addWidget(label("Separate Web Apps (Operator POV · Hospital POV)", "Section"), 1)
+        heading.addWidget(label("Separate Role Web Apps (Open in Own Browser Tabs)", "Section"), 1)
         self.open_operator_button = self.button("Open Operator Web App", lambda: self.open_portal("operator"))
         self.open_hospital_button = self.button("Open Hospital Web App", lambda: self.open_portal("hospital"))
-        self.open_inbox_button = self.button("Open unified portal", self.open_inbox)
+        self.open_inbox_button = self.button("Open Role Launcher", self.open_inbox)
         heading.addWidget(self.open_operator_button)
         heading.addWidget(self.open_hospital_button)
         heading.addWidget(self.open_inbox_button)

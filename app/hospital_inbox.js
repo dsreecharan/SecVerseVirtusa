@@ -62,21 +62,42 @@ const ambMapHud = document.querySelector("#amb-map-hud");
 const hospCanvas = document.querySelector("#hosp-map");
 const hospMapHud = document.querySelector("#hosp-map-hud");
 
+const launcherSection = document.querySelector("#portal-launcher");
 const PORTAL_MODE = window.location.pathname.startsWith("/operator") ? "operator"
     : window.location.pathname.startsWith("/hospital") ? "hospital"
-    : window.location.pathname.startsWith("/ambulance") ? "ambulance" : "unified";
+    : window.location.pathname.startsWith("/ambulance") ? "ambulance" : "launcher";
 
-if (PORTAL_MODE === "operator") {
-    pageTitle.textContent = "112 Operator Web App";
-    pageSubtitle.textContent = "Operator POV · Live CAD dispatch, ambulance clinical feed & login audit";
-    const t = document.querySelector("#signin-title");
-    if (t) t.textContent = "Operator Web App Sign-In";
-} else if (PORTAL_MODE === "hospital") {
-    pageTitle.textContent = "Hospital Staff Web App";
-    pageSubtitle.textContent = "Hospital POV · Incoming ambulance map, FHIR R4 / PDF receiving";
-    const t = document.querySelector("#signin-title");
-    if (t) t.textContent = "Hospital Web App Sign-In";
+function applyPortalChrome() {
+    if (PORTAL_MODE === "launcher") {
+        pageTitle.textContent = "SecVerse Edge · Role App Launcher";
+        pageSubtitle.textContent = "Open each emergency role in its own separate Web App tab";
+        if (launcherSection) launcherSection.hidden = false;
+        form.hidden = true;
+    } else if (PORTAL_MODE === "operator") {
+        pageTitle.textContent = "112 Operator Web App";
+        pageSubtitle.textContent = "Operator POV · Live CAD dispatch, manual ambulance assignment & clinical feed";
+        if (launcherSection) launcherSection.hidden = true;
+        const t = document.querySelector("#signin-title");
+        const s = document.querySelector("#signin-subtitle");
+        if (t) t.textContent = "Operator Web App Sign-In";
+        if (s) s.textContent = "Sign in with your 112 Operator token to view available ambulances, log calls, and assign rescues.";
+    } else if (PORTAL_MODE === "hospital") {
+        pageTitle.textContent = "Hospital Staff Web App";
+        pageSubtitle.textContent = "Hospital POV · Incoming ambulance map, ED capacity & FHIR/PDF handover receiving";
+        if (launcherSection) launcherSection.hidden = true;
+        const t = document.querySelector("#signin-title");
+        const s = document.querySelector("#signin-subtitle");
+        if (t) t.textContent = "Hospital ED Web App Sign-In";
+        if (s) s.textContent = "Sign in with your Hospital Staff token (Medicover/Apollo FHIR or KIMS PDF) to monitor arriving units.";
+    } else if (PORTAL_MODE === "ambulance") {
+        pageTitle.textContent = "Ambulance Web MDT";
+        pageSubtitle.textContent = "Mobile crew backup MDT · Live dispatch & navigation (Primary crew view is Windows Desktop App)";
+        if (launcherSection) launcherSection.hidden = true;
+        const t = document.querySelector("#signin-title");
+        if (t) t.textContent = "Ambulance Unit Sign-In";
+    }
 }
+applyPortalChrome();
 
 let token = "";
 let sessionInfo = null;
@@ -252,11 +273,10 @@ function signOut() {
     ambulanceDash.hidden = true;
     sessionBar.hidden = true;
     chartDetail.hidden = true;
-    form.hidden = false;
-    pageTitle.textContent = "SecVerse 112 Cloud Portal";
-    pageSubtitle.textContent = "Role-based 112 dispatch, ambulance MDT navigation & ABDM hospital exchange";
+    applyPortalChrome();
+    if (PORTAL_MODE !== "launcher") form.hidden = false;
     statusNode.textContent = "";
-    tokenField.focus();
+    if (PORTAL_MODE !== "launcher") tokenField.focus();
 }
 
 /* ── HOSPITAL STAFF DASHBOARD ─────────────────────────────────────────────── */
@@ -1539,13 +1559,24 @@ ambGpsBtn.addEventListener("click", () => {
     );
 });
 
-try {
-    const saved = sessionStorage.getItem("secverse_token_" + PORTAL_MODE);
-    if (saved) {
-        token = saved;
-        run(() => signIn()).catch(() => {
-            token = "";
-            try { sessionStorage.removeItem("secverse_token_" + PORTAL_MODE); } catch (_) {}
-        });
-    }
-} catch (_) {}
+[
+    ["#launch-operator-tab", "/operator"],
+    ["#launch-hospital-tab", "/hospital"],
+    ["#launch-ambulance-tab", "/ambulance"],
+].forEach(([sel, route]) => {
+    const btn = document.querySelector(sel);
+    if (btn) btn.addEventListener("click", () => { window.open(route, "_blank", "noopener"); });
+});
+
+if (PORTAL_MODE !== "launcher") {
+    try {
+        const saved = sessionStorage.getItem("secverse_token_" + PORTAL_MODE);
+        if (saved) {
+            token = saved;
+            run(() => signIn()).catch(() => {
+                token = "";
+                try { sessionStorage.removeItem("secverse_token_" + PORTAL_MODE); } catch (_) {}
+            });
+        }
+    } catch (_) {}
+}

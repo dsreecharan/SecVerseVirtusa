@@ -22,6 +22,27 @@
       </div>
     </header>
 
+    <section id="portal-launcher" class="intake-grid" hidden>
+      <article class="card">
+        <p class="brand">ROLE 1 · OPERATOR DISPATCH</p>
+        <h2>112 Operator Web App</h2>
+        <p class="muted">Receive 112 calls, choose available units, manually dispatch ambulances, and view live telemetry &amp; login logs.</p>
+        <p><button id="launch-operator-tab" type="button" class="primary">Launch /operator Web App</button></p>
+      </article>
+      <article class="card">
+        <p class="brand">ROLE 2 · HOSPITAL ED</p>
+        <h2>Hospital Staff Web App</h2>
+        <p class="muted">Monitor incoming ambulances routed to your ED, set bed capacity or Divert, assign bays, and import FHIR/PDF handovers.</p>
+        <p><button id="launch-hospital-tab" type="button" class="primary">Launch /hospital Web App</button></p>
+      </article>
+      <article class="card">
+        <p class="brand">ROLE 3 · AMBULANCE UNIT</p>
+        <h2>Ambulance In-Vehicle App</h2>
+        <p class="muted">Use the <strong>SecVerse Edge Windows Desktop App</strong> on the ambulance laptop (or open the mobile backup MDT view below).</p>
+        <p><button id="launch-ambulance-tab" type="button">Launch /ambulance web MDT</button></p>
+      </article>
+    </section>
+
     <form id="signin" class="card signin-card">
       <h2 id="signin-title">Sign in with role access token</h2>
       <p id="signin-subtitle" class="muted">Server-enforced RBAC: <strong>Operator Web App</strong> (<code>/operator</code>) manages 112 calls &amp; fleet; <strong>Hospital Web App</strong> (<code>/hospital</code>) receives incoming ambulances &amp; clinical handovers; <strong>Windows Desktop App</strong> runs the Ambulance POV.</p>

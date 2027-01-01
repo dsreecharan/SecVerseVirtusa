@@ -461,8 +461,10 @@ class AmbulanceDispatchWidget(QWidget):
         eta_str = f" · ETA {eta} min ({dist} km)" if eta is not None else ""
         if hosp and hosp.get("status") == "Divert":
             self.nav_sub.setText(f"⚠ ED DIVERT ALERT: {hosp_name} is on Divert — select another open hospital below!")
-        else:
+        elif call:
             self.nav_sub.setText(f"Destination ED: {hosp_name}{eta_str}")
+        else:
+            self.nav_sub.setText("Standby — open Operator Web App (/operator) to assign a 112 call to this unit.")
         prev_hid = self.hosp_combo.currentData()
         hospitals = (state or {}).get("hospitals") or []
         self.hosp_combo.blockSignals(True)
