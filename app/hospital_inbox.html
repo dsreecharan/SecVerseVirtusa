@@ -60,7 +60,7 @@
         <h3>Incoming ambulances en route</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Unit</th><th>Tier</th><th>Status</th><th>Priority &amp; complaint</th><th>Destination</th><th>ETA</th></tr></thead>
+            <thead><tr><th>Unit</th><th>Tier</th><th>Status</th><th>Priority &amp; complaint</th><th>Live clinical summary</th><th>Destination</th><th>ETA</th></tr></thead>
             <tbody id="hosp-incoming-body"></tbody>
           </table>
         </div>
@@ -141,6 +141,12 @@
               </table>
             </div>
           </div>
+
+          <article class="card" id="op-live-clinical-card">
+            <h3>Live ambulance clinical extraction feed</h3>
+            <p class="muted">Real-time clinical findings, vitals, medications, and procedures streamed from connected field units (cached offline when disconnected).</p>
+            <div id="op-live-clinical" class="grid-cards"></div>
+          </article>
         </div>
 
         <div class="op-right">
@@ -198,6 +204,20 @@
         <div class="kpi"><span class="muted">Navigation leg</span><strong id="kpi-amb-leg">Patrol</strong></div>
         <div class="kpi"><span class="muted">Distance remaining</span><strong id="kpi-amb-dist">0 km</strong></div>
         <div class="kpi"><span class="muted">Live ETA</span><strong id="kpi-amb-eta">—</strong></div>
+      </div>
+
+      <div id="amb-alert-banner" class="card alert-banner" hidden>
+        <div>
+          <p class="brand">112 EMERGENCY DISPATCH ALERT</p>
+          <h3 id="amb-alert-title">New emergency call assigned</h3>
+          <p id="amb-alert-sub" class="muted"></p>
+        </div>
+        <button id="amb-alert-dismiss" type="button" class="danger">Silence &amp; Acknowledge</button>
+      </div>
+
+      <div id="amb-offline-banner" class="card" hidden>
+        <strong>Offline-first cache active</strong>
+        <span class="muted"> · Relay unreachable — showing last cached assignment &amp; navigation. Actions queue until reconnected.</span>
       </div>
 
       <div class="card nav-banner">

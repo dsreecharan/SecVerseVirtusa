@@ -128,11 +128,12 @@ def normalize_ems_transcript(text: str) -> str:
     rules: tuple[tuple[re.Pattern[str], str], ...] = (
         # Observed EMS + Indian-accent equipment / catheter / command ASR slips
         (re.compile(r"\btrunk\s+kits\b|\btourney\s+kits\b|\btorney\s+kits\b|\btony\s+kits\b", re.IGNORECASE), "tourniquets"),
-        (re.compile(r"\btrunk\s+kit\b|\bturn\s+kit\b|\btorn\s+kit\b|\btourney\s+kit\b|\btorney\s+kit\b|\btony\s+kit\b", re.IGNORECASE), "tourniquet"),
+        (re.compile(r"\b(?:trunk\s+kit|turn\s+kit|torn\s+kit|tourney\s+kit|torney\s+kit|tony\s+kit|prinnicket|turniket|tourniket)\b", re.IGNORECASE), "tourniquet"),
         (re.compile(r"\bturn\s+kits\b", re.IGNORECASE), "tourniquets"),
         (re.compile(r"\bI\.?\s*O\.?\s+lanes?\b|\beye\s*oh\s+l(?:ane|ine)\b", re.IGNORECASE), "I.O. line"),
         (re.compile(r"\bI\.?\s*V\.?\s+lanes?\b|\beye\s*v\s+l(?:ane|ine)\b|\bi\s+we\s+l(?:ane|ine)\b", re.IGNORECASE), "I.V. line"),
         (re.compile(r"\b(?:espio\s*2|aspio\s*2|s\.?\s*p\.?\s*o\.?\s*(?:2|two)|sp\s+oh?\s*2)\b", re.IGNORECASE), "SpO2"),
+        (re.compile(r"\bheartrate\b", re.IGNORECASE), "heart rate"),
         (re.compile(r"\b(?:G\.?\s*R\.?\s*B\.?\s*S\.?|jee\s*r\.?\s*b\.?\s*s)\b", re.IGNORECASE), "GRBS"),
         (re.compile(r"\b(?:van\s*flon|wen\s*flon|ven\s*flon|vent\s*flon)\b", re.IGNORECASE), "Venflon"),
         (re.compile(r"\b(?:see\s+collar|sea\s+collar)\b", re.IGNORECASE), "c-collar"),

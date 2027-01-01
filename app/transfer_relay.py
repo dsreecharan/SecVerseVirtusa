@@ -100,6 +100,49 @@ class RelayStore:
                 version INTEGER NOT NULL, document_id TEXT NOT NULL, imported TEXT NOT NULL, bundle BLOB NOT NULL,
                 PRIMARY KEY (facility,encounter)
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS live_clinical (
+                unit_id TEXT PRIMARY KEY,
+                encounter_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                call_id TEXT,
+                updated TEXT NOT NULL,
+                payload BLOB NOT NULL
+            )""")
+
+    def upsert_live_clinical(self, unit_id: str, data: dict) -> dict:
+        encounter_id = str(UUID(str(data.get("encounter_id") or "")))
+        revision = assignment_version(data.get("revision"))
+        if str(data.get("unit_id") or unit_id) != unit_id:
+            raise RelayError(403, "Unit mismatch for live clinical update.")
+        clean = {**data, "unit_id": unit_id, "encounter_id": encounter_id, "revision": revision}
+        contents = json_bytes(clean)
+        nonce = os.urandom(12)
+        aad = f"secverse/relay/live/v1/{unit_id}".encode()
+        blob = nonce + self.cipher.encrypt(nonce, contents, aad)
+        now = utc_now()
+        call_id = str(data.get("call_id") or "") or None
+        with self.transaction() as db:
+            db.execute(
+                """INSERT INTO live_clinical (unit_id, encounter_id, revision, call_id, updated, payload)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(unit_id) DO UPDATE SET
+                   encounter_id=excluded.encounter_id, revision=excluded.revision,
+                   call_id=excluded.call_id, updated=excluded.updated, payload=excluded.payload""",
+                (unit_id, encounter_id, revision, call_id, now, blob),
+            )
+        return {"ok": True, "unit_id": unit_id, "encounter_id": encounter_id, "revision": revision, "updated": now}
+
+    def list_live_clinical(self) -> list[dict]:
+        with self.transaction(write=False) as db:
+            rows = db.execute("SELECT unit_id, updated, payload FROM live_clinical ORDER BY updated DESC LIMIT 50").fetchall()
+        out = []
+        for row in rows:
+            blob = row["payload"]
+            aad = f"secverse/relay/live/v1/{row['unit_id']}".encode()
+            item = json.loads(self.cipher.decrypt(blob[:12], blob[12:], aad))
+            item["relay_updated_at"] = row["updated"]
+            out.append(item)
+        return out
 
     @contextmanager
     def transaction(self, write: bool = True):
@@ -453,6 +496,7 @@ class RelayServer(ThreadingHTTPServer):
             "facilities": {k: {"name": v[0], "mode": v[1]} for k, v in FACILITIES.items()},
             "transfers": self.store.list_transfers(),
             "encounters": self._desktop_encounters(),
+            "live_clinical": self.store.list_live_clinical(),
             "audit": self.store.recent_audit(),
             "desktop_linked": bool(self.desktop_data),
         }
@@ -485,6 +529,7 @@ class RelayServer(ThreadingHTTPServer):
     def hospital_incoming_units(self, facility: str) -> list[dict]:
         with self.dispatch_lock:
             dispatch_data = self._step_dispatch_locked()
+        live_by_unit = {item["unit_id"]: item for item in self.store.list_live_clinical()}
         hosp_map = {h["hospital_id"]: h for h in dispatch_data["hospitals"] if h["exchange_facility"] == facility}
         calls_map = {c["call_id"]: c for c in dispatch_data["calls"]}
         incoming = []
@@ -492,6 +537,7 @@ class RelayServer(ThreadingHTTPServer):
             if unit["status"] in {"En Route", "On Scene", "Transporting"} and unit["target_hospital_id"] in hosp_map:
                 hosp = hosp_map[unit["target_hospital_id"]]
                 call = calls_map.get(unit["assigned_call_id"], {})
+                live = live_by_unit.get(unit["unit_id"])
                 incoming.append({
                     "unit_id": unit["unit_id"],
                     "tier": unit["tier"],
@@ -502,6 +548,16 @@ class RelayServer(ThreadingHTTPServer):
                     "call_id": unit["assigned_call_id"],
                     "priority": call.get("priority", ""),
                     "complaint": call.get("complaint", ""),
+                    "live_clinical": (
+                        {
+                            "patient_id": live.get("patient_id"),
+                            "incident": live.get("incident"),
+                            "vitals": live.get("vitals", [])[:4],
+                            "confirmed_count": live.get("confirmed_count", 0),
+                            "pending_count": live.get("pending_count", 0),
+                        }
+                        if live else None
+                    ),
                 })
         return incoming
 
@@ -768,6 +824,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                 return "application/json", json_bytes(self.server.ambulance_state(unit_id)), None
             if self.command == "POST" and parts == ["api", "ambulance", "action"]:
                 return "application/json", json_bytes(self.server.handle_ambulance_action(unit_id, self.payload())), None
+            if self.command == "PUT" and parts == ["api", "ambulance", "live-encounter"]:
+                return "application/json", json_bytes(store.upsert_live_clinical(unit_id, self.payload())), None
             if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
                 style = parts[3]
                 try:

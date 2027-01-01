@@ -271,3 +271,124 @@ def test_common_cloud_three_role_rbac_navigation_and_host_allowlist(tmp_path, mo
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_offline_first_ambulance_clinical_sync_dispatch_siren_and_operator_feed(tmp_path, monkeypatch):
+    from threading import Thread
+    import requests
+    from PySide6.QtWidgets import QApplication
+    from app.ambulance_sync import OfflineSyncOutbox
+    from app.encounters import Encounters
+    from app.settings import Settings
+    from app.storage import Store
+    from app.transfer_relay import RelayServer, RelayStore
+    from app.ui import DISPATCH_PAGE, Window
+    from scripts.handover_demo import credentials
+
+    root = tmp_path / "relay"
+    root.mkdir()
+    desktop = tmp_path / "desktop"
+    desktop.mkdir()
+    auth = credentials(root)
+    relay_store = RelayStore(root / "relay.sqlite3", bytes.fromhex(auth["key"]))
+
+    with RelayServer(
+        0, relay_store, auth["sender"], auth["hospitals"],
+        ambulance_tokens=auth["ambulances"], desktop_data=desktop, live_network=False,
+    ) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            op_h = {"Authorization": f"Bearer {auth['sender']}"}
+            hosp_h = {"Authorization": f"Bearer {auth['hospitals']['demo-fhir']}"}
+            amb_tok = auth["ambulances"]["ALS-104"]
+            amb_h = {"Authorization": f"Bearer {amb_tok}"}
+
+            # 1) Operator adds call and dispatches ALS-104
+            with requests.Session() as s:
+                s.trust_env = False
+                call_id = s.post(f"{url}/api/operator/dispatch", json={"action": "new_call"}, headers=op_h, timeout=5).json()["dispatch"]["calls"][0]["call_id"]
+                s.post(f"{url}/api/operator/dispatch", json={"action": "dispatch_nearest", "call_id": call_id, "unit_id": "ALS-104"}, headers=op_h, timeout=5)
+
+            # 2) Ambulance online poll detects brand-new dispatch call (triggers alert)
+            outbox = OfflineSyncOutbox(desktop)
+            first = outbox.sync(url, amb_tok, "ALS-104")
+            assert first["online"] is True
+            assert first["new_call"] is not None and first["new_call"]["call_id"] == call_id
+            assert first["state"]["navigation"]["leg"] == "To Scene"
+
+            # 3) Network goes offline: Ambulance still documents encounters + queues arrived_scene locally
+            enc = Encounters(Store(desktop), lambda _t: [])
+            enc.start()
+            enc.handle("Patient reports severe left shoulder pain.")
+            enc.handle("Blood pressure is 90 over 60 mmHg.")
+            enc.handle("Epinephrine 1 mg pushed intravenously.")
+            enc.handle("Confirm all entries")
+            outbox.queue_clinical_snapshot("ALS-104", enc.active(), call_id)
+            outbox.queue_dispatch_action("ALS-104", "arrived_scene")
+
+            offline_res = outbox.sync("http://127.0.0.1:9", amb_tok, "ALS-104")
+            assert offline_res["online"] is False
+            assert offline_res["pending_clinical"] == 1
+            assert offline_res["pending_actions"] == 1
+            # Cached state reflects optimistic local "On Scene" transition even while offline!
+            assert offline_res["state"]["unit"]["status"] == "On Scene"
+
+            # 4) Network reconnects: queued crew action & clinical snapshot automatically flush to Operator & Hospital
+            reconnected = outbox.sync(url, amb_tok, "ALS-104")
+            assert reconnected["online"] is True
+            assert reconnected["pending_clinical"] == 0
+            assert reconnected["pending_actions"] == 0
+            assert reconnected["state"]["unit"]["status"] == "On Scene"
+
+            with requests.Session() as s:
+                s.trust_env = False
+                # RBAC: ALS-104 cannot forge ALS-101 clinical updates; Hospital cannot write to /api/ambulance
+                spoof = s.put(f"{url}/api/ambulance/live-encounter",
+                              json={"unit_id": "ALS-101", "encounter_id": enc.active()["id"], "revision": 1},
+                              headers=amb_h, timeout=5)
+                assert spoof.status_code == 403
+                assert s.put(f"{url}/api/ambulance/live-encounter",
+                             json={"unit_id": "ALS-104", "encounter_id": enc.active()["id"], "revision": 1},
+                             headers=hosp_h, timeout=5).status_code == 403
+
+                op_state = s.get(f"{url}/api/operator/state", headers=op_h, timeout=5).json()
+                live = op_state["live_clinical"]
+                assert len(live) == 1 and live[0]["unit_id"] == "ALS-104"
+                assert any(m["label"].lower() == "epinephrine" and m["dose"] == "1" for m in live[0]["medications"])
+                assert any(v["value"] == "90/60" for v in live[0]["vitals"])
+                assert any("shoulder pain" in f["label"].lower() for f in live[0]["findings"])
+
+                hosp_inbox = s.get(f"{url}/api/inbox", headers=hosp_h, timeout=5).json()
+                incoming_104 = next(u for u in hosp_inbox["incoming_units"] if u["unit_id"] == "ALS-104")
+                assert incoming_104["live_clinical"] is not None
+                assert any(v["value"] == "90/60" for v in incoming_104["live_clinical"]["vitals"])
+
+            # 5) Desktop Windows Ambulance UI integrates Dispatch page + siren banner cleanly
+            monkeypatch.setenv("SECVERSE_NO_EMBEDDED_RELAY", "1")
+            monkeypatch.setenv("SECVERSE_RELAY_URL", url)
+            monkeypatch.setenv("SECVERSE_RELAY_TOKEN", auth["sender"])
+            monkeypatch.setenv("SECVERSE_LOCAL_RELAY_CREDENTIALS", str(root / "credentials.json"))
+            app = QApplication.instance() or QApplication([])
+            siren_calls = []
+            monkeypatch.setattr("app.dispatch_ui.play_chime", lambda kind="dispatch", **_kw: siren_calls.append(kind))
+            win = Window(Settings(tmp_path / "models", desktop), listen=False, start_worker=False)
+            try:
+                win.navigate(DISPATCH_PAGE)
+                assert win.stack.currentIndex() == DISPATCH_PAGE
+                win._on_dispatch_alert({
+                    "unit_id": "ALS-104",
+                    "call": {"call_id": call_id, "priority": "P1 Critical", "location": "Cable Bridge", "complaint": "Trauma"},
+                    "hospital": {"name": "Medicover"},
+                    "navigation": {"instruction": "Head SW (1.4 km)", "eta_min": 2},
+                })
+                assert not win.dispatch_alert_card.isHidden()
+                win._dismiss_dispatch_alert()
+                assert win.dispatch_alert_card.isHidden()
+                win.update_snapshot(enc.active())
+            finally:
+                win.close()
+        finally:
+            server.shutdown()
+            thread.join()

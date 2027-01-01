@@ -66,6 +66,8 @@ let latestHospitalData = null;
 // Operator & Ambulance shared map/state tracking
 let opState = null;
 let ambState = null;
+let lastAmbCallId = null;
+let ambSirenMuted = false;
 let selectedCallId = null;
 let selectedHospitalId = null;
 let mapStyle = "street";
@@ -262,11 +264,20 @@ function renderHospital() {
         const tr = document.createElement("tr");
         const complaintText = (u.priority ? u.priority + " · " : "") + (u.complaint || "Active call");
         const etaText = u.eta_min !== null && u.eta_min !== undefined ? u.eta_min + " min" : "—";
+        const lc = u.live_clinical;
+        const clinicalSummary = lc
+            ? [
+                lc.incident || "",
+                ...(lc.vitals || []).map(v => `${v.label}: ${v.value} ${v.unit}`.trim()),
+                `${lc.confirmed_count || 0} confirmed / ${lc.pending_count || 0} pending`,
+              ].filter(Boolean).join(" · ")
+            : "Awaiting clinical feed";
         tr.append(
             el("td", u.unit_id),
             el("td", u.tier),
             el("td", u.status),
             el("td", complaintText),
+            el("td", clinicalSummary),
             el("td", u.hospital_name),
             el("td", etaText),
         );
@@ -556,6 +567,41 @@ function renderOperator() {
     }));
 
     drawCadMap();
+    renderOperatorLiveClinical();
+}
+
+function renderOperatorLiveClinical() {
+    const container = document.querySelector("#op-live-clinical");
+    if (!container || !opState) return;
+    const feed = opState.live_clinical || [];
+    if (!feed.length) {
+        container.replaceChildren(el("p", "No live ambulance clinical extractions streamed yet. Narrate in the SecVerse Desktop ambulance app to stream live extractions here.", "muted"));
+        return;
+    }
+    container.replaceChildren(...feed.map(item => {
+        const box = el("div", null, "live-clinical-card");
+        const header = `${item.unit_id} · ${item.patient_id}`
+            + (item.call_id ? ` · ${item.call_id}` : "")
+            + ` (${item.status || "active"} · rev ${item.revision || 1})`;
+        box.append(el("h3", header));
+        box.append(el("p", `${item.confirmed_count || 0} confirmed · ${item.pending_count || 0} pending verification`
+            + (item.incident ? ` · ${item.incident}` : ""), "muted"));
+        if (item.allergies && item.allergies.length) {
+            box.append(el("p", "Allergies: " + item.allergies.map(a => a.text || a.allergen).filter(Boolean).join("; "), "accent-text"));
+        }
+        if (item.vitals && item.vitals.length) {
+            const strip = el("div", null, "vital-chips");
+            item.vitals.forEach(v => strip.append(el("span", `${v.label}: ${v.value} ${v.unit || ""}`.trim(), "vital-chip")));
+            box.append(strip);
+        }
+        const meds = (item.medications || []).map(m => `${m.label} ${m.dose || ""}${m.dose_unit || ""} ${m.route || ""} [${m.verification}]`.trim());
+        const procs = (item.procedures || []).map(p => `${p.label}${p.site ? " (" + [p.laterality, p.site].filter(Boolean).join(" ") + ")" : ""} [${p.verification}]`);
+        const fnds = (item.findings || []).map(f => `${f.label} (${f.assertion}) [${f.verification}]`);
+        if (meds.length) box.append(el("p", "Medications: " + meds.join(" · ")));
+        if (procs.length) box.append(el("p", "Procedures: " + procs.join(" · ")));
+        if (fnds.length) box.append(el("p", "Findings: " + fnds.join(" · ")));
+        return box;
+    }));
 }
 
 /* ── RBAC SLIPPY CANVAS MAP FOR OPERATOR DASHBOARD ────────────────────────── */
@@ -717,8 +763,60 @@ function drawCadMap() {
 
 /* ── AMBULANCE IN-VEHICLE MDT VIEW ─────────────────────────────────────────── */
 
+function playWebDispatchSiren() {
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        [[880, 0, 0.14], [660, 0.14, 0.14], [880, 0.32, 0.14], [660, 0.46, 0.14]].forEach(([freq, offset, dur]) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = "triangle";
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.12, now + offset);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + offset);
+            osc.stop(now + offset + dur);
+        });
+    } catch (_) {}
+}
+
 async function loadAmbulance() {
-    ambState = await (await api("/api/ambulance/state")).json();
+    const offlineBanner = document.querySelector("#amb-offline-banner");
+    try {
+        ambState = await (await api("/api/ambulance/state")).json();
+        try { localStorage.setItem("secverse_amb_cache", JSON.stringify(ambState)); } catch (_) {}
+        if (offlineBanner) offlineBanner.hidden = true;
+    } catch (err) {
+        let cached = null;
+        try { cached = JSON.parse(localStorage.getItem("secverse_amb_cache") || "null"); } catch (_) {}
+        if (cached) {
+            ambState = cached;
+            if (offlineBanner) offlineBanner.hidden = false;
+        } else {
+            throw err;
+        }
+    }
+    const cid = ambState && ambState.active_call ? ambState.active_call.call_id : null;
+    if (cid && cid !== lastAmbCallId) {
+        lastAmbCallId = cid;
+        ambSirenMuted = false;
+        const alertBox = document.querySelector("#amb-alert-banner");
+        const c = ambState.active_call;
+        if (alertBox) {
+            document.querySelector("#amb-alert-title").textContent = `${c.call_id} · ${c.priority} Assigned`;
+            document.querySelector("#amb-alert-sub").textContent = `${c.complaint} · ${c.location}`;
+            alertBox.hidden = false;
+        }
+        if (!ambSirenMuted) playWebDispatchSiren();
+    } else if (!cid) {
+        lastAmbCallId = null;
+        const alertBox = document.querySelector("#amb-alert-banner");
+        if (alertBox) alertBox.hidden = true;
+    }
     renderAmbulance();
 }
 
@@ -916,6 +1014,41 @@ cadCanvas.addEventListener("wheel", ev => {
     ev.preventDefault();
     mapZoom = Math.min(17, Math.max(4, mapZoom + (ev.deltaY < 0 ? 1 : -1)));
     drawCadMap();
+    renderOperatorLiveClinical();
+}
+
+function renderOperatorLiveClinical() {
+    const container = document.querySelector("#op-live-clinical");
+    if (!container || !opState) return;
+    const feed = opState.live_clinical || [];
+    if (!feed.length) {
+        container.replaceChildren(el("p", "No live ambulance clinical extractions streamed yet. Narrate in the SecVerse Desktop ambulance app to stream live extractions here.", "muted"));
+        return;
+    }
+    container.replaceChildren(...feed.map(item => {
+        const box = el("div", null, "live-clinical-card");
+        const header = `${item.unit_id} · ${item.patient_id}`
+            + (item.call_id ? ` · ${item.call_id}` : "")
+            + ` (${item.status || "active"} · rev ${item.revision || 1})`;
+        box.append(el("h3", header));
+        box.append(el("p", `${item.confirmed_count || 0} confirmed · ${item.pending_count || 0} pending verification`
+            + (item.incident ? ` · ${item.incident}` : ""), "muted"));
+        if (item.allergies && item.allergies.length) {
+            box.append(el("p", "Allergies: " + item.allergies.map(a => a.text || a.allergen).filter(Boolean).join("; "), "accent-text"));
+        }
+        if (item.vitals && item.vitals.length) {
+            const strip = el("div", null, "vital-chips");
+            item.vitals.forEach(v => strip.append(el("span", `${v.label}: ${v.value} ${v.unit || ""}`.trim(), "vital-chip")));
+            box.append(strip);
+        }
+        const meds = (item.medications || []).map(m => `${m.label} ${m.dose || ""}${m.dose_unit || ""} ${m.route || ""} [${m.verification}]`.trim());
+        const procs = (item.procedures || []).map(p => `${p.label}${p.site ? " (" + [p.laterality, p.site].filter(Boolean).join(" ") + ")" : ""} [${p.verification}]`);
+        const fnds = (item.findings || []).map(f => `${f.label} (${f.assertion}) [${f.verification}]`);
+        if (meds.length) box.append(el("p", "Medications: " + meds.join(" · ")));
+        if (procs.length) box.append(el("p", "Procedures: " + procs.join(" · ")));
+        if (fnds.length) box.append(el("p", "Findings: " + fnds.join(" · ")));
+        return box;
+    }));
 }, {passive: false});
 cadCanvas.addEventListener("mousedown", ev => { dragOrigin = {x: ev.clientX, y: ev.clientY}; dragTarget = "operator"; });
 ambCanvas.addEventListener("wheel", ev => {
@@ -992,6 +1125,13 @@ ambQueueTransferBtn.addEventListener("click", () => run(() => {
         facility: hosp ? hosp.exchange_facility : "demo-fhir",
     });
 }));
+const ambDismissBtn = document.querySelector("#amb-alert-dismiss");
+if (ambDismissBtn) {
+    ambDismissBtn.addEventListener("click", () => {
+        ambSirenMuted = true;
+        document.querySelector("#amb-alert-banner").hidden = true;
+    });
+}
 ambGpsBtn.addEventListener("click", () => {
     if (gpsWatchId !== null) {
         stopGpsWatch();

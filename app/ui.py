@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from app.dispatch_ui import AmbulanceDispatchWidget
 from app.encounters import PENDING, describe, utterance_capture_times
 from app.handover_transfer import LOCAL_RELAY_CREDENTIALS, transfer_configuration
 from app.reporting import clinical_clock, timeline_order
@@ -37,6 +38,7 @@ PAGE_ITEMS = (
     ("Encounter history", "history"),
     ("Handover", "file-text"),
     ("Hospital exchange", "monitor"),
+    ("112 Dispatch & Nav", "activity"),
     ("Diagnostics", "stethoscope"),
     ("Settings", "settings"),
 )
@@ -45,7 +47,8 @@ TIMELINE_PAGE = 1
 VITALS_PAGE = 3
 HANDOVER_PAGE = 5
 HOSPITAL_EXCHANGE_PAGE = 6
-DIAGNOSTICS_PAGE = 7
+DISPATCH_PAGE = 7
+DIAGNOSTICS_PAGE = 8
 VITALS = ("Heart rate", "SpO2", "Blood pressure", "Respiratory rate")
 VITAL_LABELS = {"spo2": "SpO2"}
 EVENT_ICONS = {"finding": "stethoscope", "observation": "clipboard-list", "medication": "pill",
@@ -178,6 +181,8 @@ class Window(QMainWindow):
         self.latest_path = None
         self.report_encounter_id = None
         self.transfer_panel = None
+        self.dispatch_widget = None
+        self._relay_configuration = None
         self._embedded_relay = None
         self._embedded_relay_thread = None
         self.history_path = None
@@ -291,8 +296,10 @@ class Window(QMainWindow):
         top_row = QHBoxLayout(top)
         top_row.setContentsMargins(0, 0, 0, 10)
         self.heading = label(PAGES[0], "Heading")
+        self.sync_badge = label("Offline-ready", "Caption")
         self.offline = label("Loading local models", "Status")
         top_row.addWidget(self.heading, 1)
+        top_row.addWidget(self.sync_badge)
         top_row.addWidget(self.offline)
         workspace.addWidget(top)
         self.notice, notice_layout = card("Notice")
@@ -320,6 +327,7 @@ class Window(QMainWindow):
         self.build_records()
         self.build_reports()
         self.build_hospital_exchange(start_worker)
+        self.build_dispatch()
         self.build_diagnostics()
         self.build_settings(listen)
         self.navigation.idClicked.connect(self.navigate)
@@ -469,6 +477,19 @@ class Window(QMainWindow):
 
     def build_overview(self) -> None:
         layout = self.page(scroll=True)
+        self.dispatch_alert_card, dispatch_alert_layout = card("HeroNotice")
+        alert_top = QHBoxLayout()
+        self.dispatch_alert_badge = label("112 EMERGENCY DISPATCH", "Badge")
+        self.dispatch_alert_title = label("New call assigned", "Section")
+        alert_top.addWidget(self.dispatch_alert_badge)
+        alert_top.addWidget(self.dispatch_alert_title, 1)
+        alert_top.addWidget(self.make_button("Open Navigation", "activity", lambda: self.navigate(DISPATCH_PAGE), primary=True))
+        alert_top.addWidget(self.make_button("Silence Siren", "x", self._dismiss_dispatch_alert))
+        dispatch_alert_layout.addLayout(alert_top)
+        self.dispatch_alert_detail = label("", "Caption")
+        dispatch_alert_layout.addWidget(self.dispatch_alert_detail)
+        self.dispatch_alert_card.hide()
+        layout.addWidget(self.dispatch_alert_card)
         work = QHBoxLayout()
         work.setSpacing(12)
         work.addWidget(self.voice_panel(compact=True), 6)
@@ -824,6 +845,7 @@ class Window(QMainWindow):
         configuration = transfer_configuration()
         if not configuration and start_worker and os.environ.get("SECVERSE_NO_EMBEDDED_RELAY") != "1":
             configuration = self._start_embedded_relay()
+        self._relay_configuration = configuration
         if configuration:
             self.transfer_panel = TransferPanel(self, self.settings.data, configuration)
             layout.addWidget(self.transfer_panel)
@@ -840,6 +862,35 @@ class Window(QMainWindow):
         content.addWidget(label("Start SecVerse Edge with your workspace and configured hospital ABDM relay.", "Caption"))
         layout.addWidget(notice)
         layout.addStretch()
+
+    def build_dispatch(self) -> None:
+        layout = self.page(scroll=True)
+        self.dispatch_widget = AmbulanceDispatchWidget(self, self.settings.data, self._relay_configuration)
+        self.dispatch_widget.assignment_alert.connect(self._on_dispatch_alert)
+        self.dispatch_widget.sync_status_changed.connect(
+            lambda txt, _online: self.sync_badge.setText(txt)
+        )
+        layout.addWidget(self.dispatch_widget)
+
+    def _on_dispatch_alert(self, info: dict) -> None:
+        call = info.get("call") or {}
+        hosp = info.get("hospital") or {}
+        nav = info.get("navigation") or {}
+        self.dispatch_alert_badge.setText(f"112 DISPATCH · {call.get('priority', 'EMERGENCY').upper()}")
+        self.dispatch_alert_title.setText(
+            f"{call.get('call_id', 'CALL')} -> {call.get('location', 'Scene')} ({call.get('complaint', '')})"
+        )
+        eta = nav.get("eta_min")
+        eta_text = f" · ETA {eta} min" if eta is not None else ""
+        self.dispatch_alert_detail.setText(
+            f"Unit {info.get('unit_id', 'EMS')} · {nav.get('instruction', '')} · Dest ED: {hosp.get('name', 'Pending')}{eta_text}"
+        )
+        self.dispatch_alert_card.show()
+
+    def _dismiss_dispatch_alert(self) -> None:
+        if self.dispatch_widget is not None:
+            self.dispatch_widget.silence_alert()
+        self.dispatch_alert_card.hide()
 
     def build_diagnostics(self) -> None:
         layout = self.page()
@@ -1264,6 +1315,8 @@ class Window(QMainWindow):
                            for item in documented if latest and item.get("utterance_id") == latest
                            for part in item.get("entities", ())})
         fill_table(self.voice_entities, entities)
+        if self.dispatch_widget is not None and record is not None:
+            self.dispatch_widget.push_encounter_snapshot(record)
 
     def _refresh_manual_controls(self) -> None:
         ready = hasattr(self.worker, "service") or self.models_ready
@@ -1843,6 +1896,8 @@ class Window(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         self.worker.stop.set()
         self.worker.interrupt_playback()
+        if self.dispatch_widget is not None:
+            self.dispatch_widget.shutdown()
         if self._embedded_relay is not None:
             try:
                 self._embedded_relay.shutdown()

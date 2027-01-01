@@ -21,7 +21,8 @@ from app.settings import Settings, offline_environment
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 CLINICAL_HOTWORDS = (
-    "SecVerse, Hey SecVerse, close encounter, confirm close, Dolo 500, Dolo 650, Crocin, Emeset, Sorbitrate, Asthalin, "
+    "SecVerse, Hey SecVerse, skip this clarification, confirm all, close encounter, confirm close, "
+    "tourniquet, splint, intubation, Dolo 500, Dolo 650, Crocin, Emeset, Sorbitrate, Asthalin, "
     "Lasix, Monocef, Augmentin, Venflon, SpO2, GRBS, Adrenaline, Lignocaine, Epinephrine, Penicillin"
 )
 CLINICAL_PROMPT = (
@@ -437,7 +438,7 @@ class Silero:
 
 
 def play_chime(kind: str = "wake", *, device: int | None = None) -> None:
-    """Play a gentle, non-blocking audio cue for wake activation or confirmed actions."""
+    """Play a non-blocking audio cue for wake activation, confirmation, or 112 dispatch sirens."""
     from threading import Thread
 
     def _run() -> None:
@@ -446,17 +447,29 @@ def play_chime(kind: str = "wake", *, device: int | None = None) -> None:
             import sounddevice as sd
 
             rate = 16000
-            freq_a, freq_b = (523.25, 783.99) if kind == "wake" else (659.25, 880.0)
-            dur_a = int(rate * 0.065)
-            dur_b = int(rate * 0.090)
-            t_a = np.linspace(0.0, dur_a / rate, dur_a, endpoint=False)
-            t_b = np.linspace(0.0, dur_b / rate, dur_b, endpoint=False)
-            env_a = np.sin(np.pi * np.arange(dur_a) / max(1, dur_a - 1))
-            env_b = np.sin(np.pi * np.arange(dur_b) / max(1, dur_b - 1))
-            tone = np.concatenate([
-                0.08 * env_a * np.sin(2.0 * np.pi * freq_a * t_a),
-                0.09 * env_b * np.sin(2.0 * np.pi * freq_b * t_b),
-            ])
+            if kind == "dispatch":
+                # Urgent 3-pulse hi-lo emergency dispatch tone for incoming 112 assignments.
+                pulses = []
+                for f_hi, f_lo in ((880.0, 660.0), (880.0, 660.0), (987.77, 740.0)):
+                    dur = int(rate * 0.14)
+                    t = np.linspace(0.0, dur / rate, dur, endpoint=False)
+                    env = np.sin(np.pi * np.arange(dur) / max(1, dur - 1)) ** 0.4
+                    pulses.append(0.16 * env * np.sin(2.0 * np.pi * f_hi * t))
+                    pulses.append(0.14 * env * np.sin(2.0 * np.pi * f_lo * t))
+                    pulses.append(np.zeros(int(rate * 0.04), dtype=np.float64))
+                tone = np.concatenate(pulses)
+            else:
+                freq_a, freq_b = (523.25, 783.99) if kind == "wake" else (659.25, 880.0)
+                dur_a = int(rate * 0.065)
+                dur_b = int(rate * 0.090)
+                t_a = np.linspace(0.0, dur_a / rate, dur_a, endpoint=False)
+                t_b = np.linspace(0.0, dur_b / rate, dur_b, endpoint=False)
+                env_a = np.sin(np.pi * np.arange(dur_a) / max(1, dur_a - 1))
+                env_b = np.sin(np.pi * np.arange(dur_b) / max(1, dur_b - 1))
+                tone = np.concatenate([
+                    0.08 * env_a * np.sin(2.0 * np.pi * freq_a * t_a),
+                    0.09 * env_b * np.sin(2.0 * np.pi * freq_b * t_b),
+                ])
             pcm = np.clip(tone * 32767.0, -32767, 32767).astype(np.int16)
             sd.play(pcm, samplerate=rate, device=device, blocking=False)
         except Exception:
