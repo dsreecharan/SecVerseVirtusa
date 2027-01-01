@@ -8,11 +8,11 @@ from app.clinical.medication import (CONTEXTUAL_TERMS, DOSE, identity, medicatio
                                      spelling_suggestion, terminology_spans)
 from app.clinical.models import Entity
 
-SENTENCE_END = re.compile(r"[!?;\n]+|\.(?=\s|$)")
+SENTENCE_END = re.compile(r"[!?;\n]+|(?<!\bI\.O)(?<!\bI\.V)(?<!\bi\.o)(?<!\bi\.v)(?<!\bi\.m)(?<!\bp\.o)(?<!\bB\.P)\.(?=\s|$)")
 LINK = re.compile(r"\b(?:but|then|and)\b|,(?=\s*at\s)", re.I)
 SIDE = r"left|right|bilateral"
-SITE = (r"shoulder|wrist|forearm|upper arm|elbow|hand|ankle|foot|toe|knee|thigh|leg|hip|"
-        r"neck|back|chest|abdomen|head|face|scalp|finger")
+SITE = (r"shoulder|wrist|forearm|upper arm|elbow|hand|ankle|foot|toe|knee|thigh|leg|tibia|humeral head|humerus|hip|pelvis|"
+        r"neck|back|chest|sternum|abdomen|head|face|scalp|finger")
 SEVERITY = r"mild|moderate|severe"
 ACTION = re.compile(r"\b(?:gave|give|given|administer\w*|receiv\w+|pushed|bolused|infused|hung|"
                     r"performed|placed|appl(?:y|ied)|inserted|started|completed|delivered|established|withheld|"
@@ -50,8 +50,8 @@ PROCEDURE_CUES = re.compile(r"\b(?:procedures?|interventions?|perform\w*|complet
                             r"paced|immobilized|extricated|secured|oxygen (?:was )?administered|administered oxygen)\b", re.I)
 PROCEDURES = {
     "Oxygen administration": r"oxygen(?: therapy| administration| support)?|non[- ]?rebreather|nasal cannula|high[- ]flow oxygen",
-    "IV cannulation": r"iv (?:cannulation|cannula|access|line|insertion)|venflon(?: cannula)?|peripheral (?:i\.?v\.? )?cannula(?:tion)?|(?:i\.?v\.? )?cannula|(?:insert|start|place|establish)\w* (?:an? )?iv(?: access| line)?",
-    "IO cannulation": r"i\.?o\.? (?:cannulation|cannula|access|line|insertion|drill)|intraosseous (?:cannulation|access|line|insertion)",
+    "IO cannulation": r"i\.?o\.?\s+(?:cannulation|cannula|access|line|insertion|drill)|intraosseous (?:cannulation|access|line|insertion)",
+    "IV cannulation": r"iv (?:cannulation|cannula|access|line|insertion)|i\.?v\.?\s+cannula(?:tion)?|venflon(?: cannula)?|peripheral (?:i\.?v\.? )?cannula(?:tion)?|(?:insert|start|place|establish)\w* (?:an? )?iv(?: access| line)?",
     "Airway intervention": r"airway (?:intervention|adjunct|management)|intubation|intubated|bag valve mask|bvm|supraglottic airway|king airway|i[- ]?gel",
     "Airway suction": r"(?:airway |oral )?suction(?:ed|ing)?",
     "Wound dressing": r"(?:wound |sterile |pressure )?dressing|wound packing",
@@ -76,7 +76,7 @@ PAIN = re.compile(rf"\b(?:(?P<severity>{SEVERITY}) )?"
 FINDINGS = re.compile(r"\b(?:dizziness|giddiness|vertigo|nausea|vomiting|hematemesis|diarrhea|dehydration|"
                       r"headache|confusion|agitation|bleeding(?!\s+control\b)|wheezing|swelling|rash|hives|urticaria|"
                       r"anaphylaxis|angioedema|shortness of breath|breathing (?:is |was )?(?:easier|difficult|worse)|"
-                      r"choking|suffocation|asthma|fracture|dislocation|sprain|head injury|polytrauma|crush injury|"
+                      r"choking|suffocation|asthma|fracture|broken\s+(?:bone|bones|leg|legs|arm|arms|wrist|ankle|ribs?|jaw|hip)|dislocation|sprain|head injury|polytrauma|crush injury|"
                       r"burns?|electric shock|electrocution|drowning|heat stroke|hypothermia|"
                       r"poisoning|pesticide ingestion|op poisoning|overdose|snakebite|dog bite|scorpion sting|bee sting|insect bite|"
                       r"cardiac arrest|heart attack|myocardial infarction|stroke|paralysis|facial droop|slurred speech|"
@@ -454,7 +454,8 @@ def observation_fields(clause: str) -> tuple[str | None, dict]:
         return "Reported reaction", {"category": "reaction"}
     if re.search(
         r"\b(?:incident|accident|road traffic accident|rta|collision|crash|hit by|fell from|fell off|fell on|"
-        r"bike fell|bike slip|tripped|slipped|fell while|fall at)\b",
+        r"bike fell|bike slip|tripped|slipped|fell while|fall at|two-?wheeler skid|collapsed|suffered|"
+        r"near-?drowning|pesticide ingestion|heat stroke|hot oil burn|crush injury)\b",
         clause,
         re.I,
     ):

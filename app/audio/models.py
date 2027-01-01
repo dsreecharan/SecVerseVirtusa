@@ -21,22 +21,13 @@ from app.settings import Settings, offline_environment
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 CLINICAL_HOTWORDS = (
-    "SecVerse, Hey SecVerse, Close encounter, Confirm close, Confirm all, Correct the entry, "
-    "Read back pending entries, Tourniquet, Midazolam, "
-    "Dolo 500, Dolo 650, Crocin, Calpol, Combiflam, Meftal, Pantop, Pan 40, Pantocid, Rantac, Emeset, "
-    "Augmentin, Azithral, Monocef, Taxim, Lasix, Avil, Asthalin, Deriphyllin, Sorbitrate, Ecosprin, Clopidogrel, "
-    "Efcorlin, Decadron, Aspirin, Epinephrine, Adrenaline, Noradrenaline, Morphine, Fentanyl, Ondansetron, "
-    "Salbutamol, Albuterol, Diphenhydramine, Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, "
-    "Lignocaine, Atropine, Amiodarone, Dextrose, Oxygen, Venflon, GRBS, SpO2, BP 120 by 80, "
-    "Penicillin allergy, Sulfa allergy, Anaphylaxis, Seizure, Fits, Giddiness, Snakebite, Poisoning, "
-    "Road traffic accident, Pain score, Glasgow Coma Scale, blood glucose, "
-    "milligrams per deciliter, millimeters of mercury, micrograms, by mouth, orally, intravenous."
+    "SecVerse, Hey SecVerse, Dolo 500, Dolo 650, Crocin, Emeset, Sorbitrate, Asthalin, "
+    "Lasix, Monocef, Augmentin, Venflon, SpO2, GRBS, Adrenaline, Lignocaine, Epinephrine, Penicillin"
 )
 CLINICAL_PROMPT = (
-    "Hey SecVerse. Emergency medical clinical dictation from an Indian ambulance responder with "
-    "medications like Dolo 500 mg, Dolo 650 mg, Crocin, Emeset, Augmentin, Epinephrine, Atropine, "
-    "vital signs like 120/80 mmHg, SpO2 98%, allergies like penicillin or no known allergies, "
-    "conditions like fits, giddiness, chest pain, snakebite, poisoning, road traffic accident, and voice commands."
+    "Indian EMS paramedic dictation: Patient met with accident. Broken legs. "
+    "Dolo 650 mg given orally. Emeset 4 mg pushed IV. Penicillin allergy. "
+    "Blood pressure 120 over 80 mmHg, SpO2 98%."
 )
 _HALLUCINATION_RE = re.compile(
     r"^(?:thanks?(?:\s+you)?\s+for\s+watching[.!]*|thank\s+you[.!]*|subscribe[.!]*|subtitles?\s+by.*|bye[.!]*|[.\s,!?\-]+)$",
@@ -219,18 +210,18 @@ class Whisper:
             "condition_on_previous_text": False,
             "hotwords": CLINICAL_HOTWORDS,
             "initial_prompt": CLINICAL_PROMPT,
-            "no_speech_threshold": 0.72,
+            "compression_ratio_threshold": 2.0,
+            "log_prob_threshold": -1.25,
+            "no_speech_threshold": 0.65,
+            "max_new_tokens": 96,
+            "no_repeat_ngram_size": 3,
+            "repetition_penalty": 1.08,
+            "without_timestamps": True,
         }
         if fast or self.device == "cpu":
-            kwargs.update({"beam_size": 1, "best_of": 1, "temperature": 0.0, "without_timestamps": True})
+            kwargs.update({"beam_size": 1, "best_of": 1, "temperature": 0.0})
         else:
-            kwargs.update({
-                "beam_size": 1,
-                "best_of": 1,
-                "temperature": 0.0,
-                "repetition_penalty": 1.05,
-                "without_timestamps": True,
-            })
+            kwargs.update({"beam_size": 2, "best_of": 1, "temperature": 0.0})
         segments, _ = self.model.transcribe(samples, **kwargs)
         kept = []
         prompt_cf = CLINICAL_PROMPT.casefold()
@@ -238,9 +229,12 @@ class Whisper:
             text = " ".join(segment.text.split()).strip()
             if not text or text.casefold() == prompt_cf or _HALLUCINATION_RE.match(text):
                 continue
+            comp_ratio = float(getattr(segment, "compression_ratio", 1.0) or 1.0)
+            if comp_ratio > 2.05:
+                continue
             no_speech = float(getattr(segment, "no_speech_prob", 0.0) or 0.0)
             avg_logprob = float(segment.avg_logprob)
-            if avg_logprob < -1.35 or (no_speech > 0.78 and avg_logprob < -0.95):
+            if avg_logprob < -1.30 or (no_speech > 0.72 and avg_logprob < -0.95):
                 continue
             kept.append({
                 "start_seconds": float(segment.start),

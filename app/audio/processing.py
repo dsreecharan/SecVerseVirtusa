@@ -17,16 +17,16 @@ class MicrophoneProcessing:
             sample_rate=RATE,
             num_channels=1,
             noise_suppression=True,
-            high_pass_filter=True,
-            ns_level=2,
+            high_pass_filter=False,
+            ns_level=1,
         )
         self.aec_processor = AudioProcessor(
             sample_rate=RATE,
             num_channels=1,
             echo_cancellation=True,
             noise_suppression=True,
-            high_pass_filter=True,
-            ns_level=2,
+            high_pass_filter=False,
+            ns_level=1,
             stream_delay_ms=40,
         )
 
