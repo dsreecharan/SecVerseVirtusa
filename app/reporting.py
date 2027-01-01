@@ -5,7 +5,7 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -14,19 +14,23 @@ from xml.sax.saxutils import escape
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.pdfgen.canvas import Canvas
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from app.encounters import (PENDING, completed_interventions, describe, medication_details,
                             narration_clinical_time, utterance_capture_times)
 from app.storage import Store, utc_now
 
+IST = timezone(timedelta(hours=5, minutes=30))
 NAVY = colors.HexColor("#0B1E3B")
 TEAL = colors.HexColor("#1D4ED8")
 GRAY = colors.HexColor("#64748B")
 AMBER = colors.HexColor("#B45309")
+RED = colors.HexColor("#BE123C")
 INTERVENTION_BAND = colors.HexColor("#E8F0FC")
 REVIEW_BAND = colors.HexColor("#FEF3C7")
+MAJOR_BAND = colors.HexColor("#FFF1F2")
+ROW_ALT = colors.HexColor("#F8FAFC")
+BORDER_GRAY = colors.HexColor("#E2E8F0")
 INTERVENTION_HEADINGS = {"medication": "Medications administered", "procedure": "Procedures performed"}
 
 
@@ -51,12 +55,24 @@ def report_status(record: dict) -> str:
     return "REVIEWED" if record["status"] == "closed" and verified and not pending else "DRAFT / UNRESOLVED"
 
 
+def _parse_iso_ist(iso_str: str | None) -> datetime | None:
+    if not iso_str:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(IST)
+    except ValueError:
+        return None
+
+
 def clinical_clock(event: dict, captured_at: str | None = None, *, local: bool = False) -> str:
     if narration_time := narration_clinical_time(event, captured_at):
-        timestamp = datetime.fromisoformat(narration_time)
-        clock = (timestamp.astimezone().strftime("%d %b %H:%M:%S") if local else
-                 timestamp.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
-        return f"{clock} (narration)"
+        dt = _parse_iso_ist(narration_time)
+        if dt is not None:
+            clock = dt.strftime("%d %b %H:%M:%S IST") if local else dt.strftime("%Y-%m-%d %H:%M:%S IST")
+            return f"{clock} (narration)"
     time = event.get("clinical_time") or event.get("time_expression") or "Time unknown"
     if day := event.get("clinical_day_offset"):
         time += f" ({day:+d} day)"
@@ -92,9 +108,10 @@ def vital_value(event: dict, captured_at: str | None = None) -> str:
     fields = event["fields"]
     raw_time = event.get("clinical_time")
     if narration_clinical_time(event, captured_at):
-        time = clinical_clock(event, captured_at)
+        time = clinical_clock(event, captured_at, local=True)
     elif raw_time and "T" in raw_time:
-        time = datetime.fromisoformat(raw_time).astimezone(timezone.utc).strftime("%H:%M:%S UTC")
+        dt = _parse_iso_ist(raw_time)
+        time = dt.strftime("%H:%M:%S IST") if dt else raw_time
     else:
         time = raw_time or "time unknown"
     value = (f"{fields['value']} {fields.get('unit', '(unit unrecorded)')}"
@@ -102,39 +119,42 @@ def vital_value(event: dict, captured_at: str | None = None) -> str:
     return f"{value} ({time})"
 
 
-def _short_clock(iso_or_clock: str | None) -> str:
-    """Format timestamps concisely as HH:MM (or DD Mon HH:MM) for rapid ED scanning."""
+def _short_clock(iso_or_clock: str | None, *, include_year: bool = False, include_seconds: bool = False) -> str:
+    """Format timestamps cleanly in IST (UTC+05:30)."""
     if not iso_or_clock:
         return "—"
     if len(iso_or_clock) <= 8:
+        return f"{iso_or_clock} IST" if "IST" not in iso_or_clock else iso_or_clock
+    dt = _parse_iso_ist(iso_or_clock)
+    if dt is None:
         return iso_or_clock
-    try:
-        dt = datetime.fromisoformat(iso_or_clock.replace("Z", "+00:00"))
-        return dt.astimezone().strftime("%d %b %H:%M")
-    except ValueError:
-        return iso_or_clock
+    fmt = "%d %b %Y %H:%M" if include_year else "%d %b %H:%M"
+    if include_seconds:
+        fmt += ":%S"
+    return f"{dt.strftime(fmt)} IST"
 
 
 _NOISE_PATTERNS = re.compile(
-    r"^(?:confirm(?:ed|ing)?|read\s*back|pending|inform|and\s+(?:follow|from|firm)|if[,\s]*um|"
-    r"yes|no|okay|ok|skip|cancel|stop|start\s+new|close\s+encounter|they\s+are\s+pending)\b",
+    r"^(?:confirm(?:ed|ing| all)?|read\s*back|pending(?:\s+entries)?|inform|and\s+(?:follow|from|firm)|if[,\s]*um|"
+    r"yes|no|is|are|the|okay|ok|skip|cancel|stop|start\s+new|close\s+encounter|they\s+are\s+pending)\b",
     re.I,
 )
+_STOPWORD_LABELS = {"confirm", "is", "no", "yes", "and", "from", "the", "a", "an", "to", "in", "of", "for", "um"}
 
 
 def _is_chatter_event(event: dict) -> bool:
-    """Return True for verbatim ASR voice-command/filler fragments that carry no clinical facts."""
-    if event.get("documentation_quality") != "verbatim":
+    """Return True for ASR command fragments or stray 1-word partial spans without clinical facts."""
+    if event.get("kind") in {"medication", "procedure", "vital", "device"}:
         return False
-    if event.get("fields") or event.get("kind") in {"medication", "procedure", "vital", "device"}:
-        return False
-    text = (event.get("label") or event.get("text") or "").strip(" .,!?")
-    if not text:
+    label = (event.get("label") or "").strip(" .,!?")
+    text = (event.get("text") or "").strip(" .,!?")
+    if label.casefold() in _STOPWORD_LABELS and not event.get("fields"):
         return True
-    if _NOISE_PATTERNS.match(text):
-        return True
-    words = text.split()
-    return len(words) <= 2 and not event.get("entities")
+    if _NOISE_PATTERNS.match(label) or _NOISE_PATTERNS.match(text):
+        return not bool(event.get("fields"))
+    if event.get("documentation_quality") == "verbatim" and not event.get("fields"):
+        return len(text.split()) <= 2 and not event.get("entities")
+    return False
 
 
 def _clean_incident_text(title: str, raw: str) -> str:
@@ -143,89 +163,191 @@ def _clean_incident_text(title: str, raw: str) -> str:
     return text[:1].upper() + text[1:] if text else raw
 
 
+def _parse_num(val) -> float | None:
+    try:
+        return float(str(val).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_bp(val) -> tuple[float, float] | None:
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", str(val or ""))
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def _analyze_vital_major(short_name: str, samples: list[dict], unit: str) -> str | None:
+    """Detect clinically critical thresholds or major shifts across a vital-sign series."""
+    valid = [s for s in samples if s["fields"].get("value") is not None]
+    if not valid:
+        return None
+    first_val = str(valid[0]["fields"]["value"])
+    last_val = str(valid[-1]["fields"]["value"])
+    key = short_name.lower()
+    reasons: list[str] = []
+
+    if key.startswith("bp"):
+        bp0 = _parse_bp(first_val)
+        bp1 = _parse_bp(last_val)
+        if bp0 and bp1:
+            ds = bp1[0] - bp0[0]
+            dd = bp1[1] - bp0[1]
+            if bp1[0] < 90 or bp0[0] < 90:
+                reasons.append("Hypotension (<90 SBP)")
+            elif bp1[0] >= 160 or bp0[0] >= 160:
+                reasons.append("Hypertension (>=160 SBP)")
+            if abs(ds) >= 15 or abs(dd) >= 10:
+                reasons.append(f"shift {ds:+.0f}/{dd:+.0f} mmHg")
+    else:
+        nums = [n for s in valid if (n := _parse_num(s["fields"]["value"])) is not None]
+        if nums:
+            n0, n1 = nums[0], nums[-1]
+            hi, lo = max(nums), min(nums)
+            delta = n1 - n0
+            if key.startswith("hr"):
+                if hi >= 100:
+                    reasons.append(f"Tachycardia (peak {hi:.0f} bpm)")
+                elif lo < 55:
+                    reasons.append(f"Bradycardia (low {lo:.0f} bpm)")
+                if abs(delta) >= 5:
+                    reasons.append(f"change {delta:+.0f} bpm")
+            elif key.startswith("spo2"):
+                if lo < 94:
+                    reasons.append(f"Hypoxia (low {lo:.0f}%)")
+                if abs(delta) >= 3:
+                    reasons.append(f"change {delta:+.0f}%")
+            elif key.startswith("rr"):
+                if hi >= 22:
+                    reasons.append(f"Tachypnea (peak {hi:.0f}/min)")
+                elif lo < 10:
+                    reasons.append(f"Bradypnea (low {lo:.0f}/min)")
+                if abs(delta) >= 3:
+                    reasons.append(f"change {delta:+.0f}/min")
+            elif key.startswith("temp"):
+                if hi >= 38.0:
+                    reasons.append(f"Fever ({hi:.1f} C)")
+                elif lo <= 35.5:
+                    reasons.append(f"Hypothermia ({lo:.1f} C)")
+                if abs(delta) >= 0.5:
+                    reasons.append(f"change {delta:+.1f} C")
+            elif key.startswith("glucose"):
+                if lo < 70:
+                    reasons.append(f"Hypoglycemia ({lo:.0f} mg/dL)")
+                elif hi >= 200:
+                    reasons.append(f"Hyperglycemia ({hi:.0f} mg/dL)")
+                if abs(delta) >= 30:
+                    reasons.append(f"change {delta:+.0f} mg/dL")
+
+    if not reasons:
+        return None
+    progression = f"{first_val} -> {last_val} {unit}".strip() if first_val != last_val else f"{last_val} {unit}".strip()
+    return f"{short_name}: {progression} ({'; '.join(reasons)})"
+
+
+def _is_major_timeline_event(event: dict) -> bool:
+    """Return True if an encounter event warrants automatic highlighting in the Event Timeline."""
+    kind = event.get("kind")
+    if kind in {"medication", "procedure"}:
+        return True
+    category = (event.get("fields") or {}).get("category", "")
+    if category in {"incident", "reaction", "allergies"}:
+        return True
+    if kind == "finding":
+        sev = str((event.get("fields") or {}).get("severity", "")).lower()
+        lbl = (event.get("label") or "").lower()
+        if sev in {"severe", "critical"} or event.get("assertion") == "negated":
+            return True
+        if any(w in lbl for w in ("chest pain", "breath", "bleed", "unresponsive", "arrest", "shock", "fracture", "pain")):
+            return True
+    if kind == "vital":
+        val = str((event.get("fields") or {}).get("value", ""))
+        bp = _parse_bp(val)
+        if bp and (bp[0] < 90 or bp[0] >= 160):
+            return True
+    return False
+
+
+def _short_event_time(event: dict, capture_times: dict[str, str]) -> str:
+    captured = capture_times.get(event.get("utterance_id"))
+    if narration_time := narration_clinical_time(event, captured):
+        return _short_clock(narration_time, include_seconds=True)
+    raw = event.get("clinical_time")
+    if raw and "T" in raw:
+        return _short_clock(raw, include_seconds=True)
+    if raw:
+        return f"{raw} IST" if "IST" not in raw else raw
+    return _short_clock(event.get("created_at"), include_seconds=True)
+
+
+def _event_sort_key(event: dict) -> tuple:
+    return (0 if narration_clinical_time(event) else 1, timeline_order(event))
+
+
 def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated_at: str) -> bool:
-    """Render a concise, 10-second scannable one-page ED ambulance handover PDF."""
-    page = Canvas(str(path), pagesize=A4)
-    page.setTitle("Ambulance Handover")
+    """Render a clean multi-page ED handover PDF with IST times, major vital changes, and highlighted full Event Timeline."""
     width, height = A4
-    margin = 36
+    margin = 34
     usable = width - 2 * margin
     is_reviewed = status == "REVIEWED"
-
-    # Compact top banner (62pt) with clear verification status badge
-    page.setFillColor(NAVY)
-    page.rect(0, height - 62, width, 62, fill=1, stroke=0)
-    page.setFillColor(colors.white)
-    page.setFont("Helvetica-Bold", 16)
-    page.drawString(margin, height - 30, "AMBULANCE HANDOVER")
-    page.setFillColor(colors.HexColor("#93C5FD"))
-    page.setFont("Helvetica", 9)
-    patient = record["patient"]
-    meta_parts = [f"Patient {patient['id']}"]
-    if patient.get("age"):
-        meta_parts.append(f"Age {patient['age']}y")
-    if patient.get("provisional_identifier"):
-        meta_parts.append(f"ID {patient['provisional_identifier']}")
-    opened_short = _short_clock(record.get("started_at"))
-    closed_short = _short_clock(record.get("closed_at")) if record.get("closed_at") else "Open"
-    meta_parts.append(f"In {opened_short} -> Out {closed_short}")
-    page.drawString(margin, height - 47, "   •   ".join(meta_parts))
-
-    badge_text = "VERIFIED" if is_reviewed else "DRAFT — CHECK UNCONFIRMED"
-    badge_bg = TEAL if is_reviewed else AMBER
-    badge_w = page.stringWidth(badge_text, "Helvetica-Bold", 8.5) + 18
-    page.setFillColor(badge_bg)
-    page.roundRect(width - margin - badge_w, height - 43, badge_w, 20, 4, fill=1, stroke=0)
-    page.setFillColor(colors.white)
-    page.setFont("Helvetica-Bold", 8.5)
-    page.drawCentredString(width - margin - badge_w / 2, height - 36, badge_text)
 
     normal = ParagraphStyle("Handover", fontName="Helvetica", fontSize=9.5, leading=13, textColor=NAVY,
                             splitLongWords=True)
     small = ParagraphStyle("Meta", parent=normal, fontSize=8.5, leading=11.5, textColor=GRAY)
-    featured = ParagraphStyle("Intervention", parent=normal, leftIndent=8)
-    y = height - 78
-    overflow = False
+    white_title = ParagraphStyle("BannerTitle", parent=normal, fontName="Helvetica-Bold", fontSize=14, leading=17,
+                                 textColor=colors.white)
+    white_sub = ParagraphStyle("BannerSub", parent=normal, fontSize=8.5, leading=11.5,
+                               textColor=colors.HexColor("#BFDBFE"))
+    badge_style = ParagraphStyle("Badge", parent=normal, fontName="Helvetica-Bold", fontSize=8, leading=10,
+                                 textColor=colors.white, alignment=1)
+    sec_style = ParagraphStyle("Sec", parent=normal, fontName="Helvetica-Bold", fontSize=9, leading=12,
+                               textColor=TEAL, spaceBefore=9, spaceAfter=4, keepWithNext=True)
+    amber_sec = ParagraphStyle("AmberSec", parent=sec_style, textColor=AMBER)
+    cell_text = ParagraphStyle("CellText", parent=normal, fontSize=8.8, leading=12)
+    cell_time = ParagraphStyle("CellTime", parent=normal, fontName="Helvetica-Bold", fontSize=8, leading=11,
+                               textColor=GRAY)
 
-    def write_paragraph(paragraph, minimum_y=64, gap=4):
-        nonlocal y, overflow
-        _, used = paragraph.wrap(usable, height)
-        if y - used < minimum_y:
-            overflow = True
-            return False
-        paragraph.drawOn(page, margin, y - used)
-        y -= used + gap
-        return True
+    patient = record["patient"]
+    meta_bits = [f"Patient {patient['id']}"]
+    if patient.get("age"):
+        meta_bits.append(f"Age {patient['age']}y")
+    if patient.get("provisional_identifier"):
+        meta_bits.append(f"ID {patient['provisional_identifier']}")
+    opened_ist = _short_clock(record.get("started_at"), include_year=True)
+    closed_ist = _short_clock(record.get("closed_at"), include_year=False) if record.get("closed_at") else "Open"
+    meta_bits.append(f"{opened_ist} -> {closed_ist}")
 
-    def write(text, style=normal):
-        return write_paragraph(Paragraph(escape(text), style))
+    badge_text = "VERIFIED" if is_reviewed else "DRAFT — UNCONFIRMED"
+    badge_tbl = Table([[Paragraph(badge_text, badge_style)]], colWidths=[126])
+    badge_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), TEAL if is_reviewed else AMBER),
+        ("ROUNDEDCORNERS", [4, 4, 4, 4]),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    banner = Table(
+        [[Paragraph("AMBULANCE HANDOVER", white_title), badge_tbl],
+         [Paragraph(escape("   •   ".join(meta_bits)), white_sub), ""]],
+        colWidths=[usable - 134, 134],
+    )
+    banner.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), NAVY),
+        ("SPAN", (0, 1), (1, 1)),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, 0), 10),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
+        ("TOPPADDING", (0, 1), (-1, 1), 2),
+    ]))
 
-    def heading(label, *, band=None, color=TEAL):
-        nonlocal y, overflow
-        if y < 92:
-            overflow = True
-            return False
-        y -= 10
-        offset = 0
-        if band:
-            offset = 8
-            page.setFillColor(band)
-            page.rect(margin, y - 5, usable, 17, stroke=0, fill=1)
-            page.setFillColor(color)
-            page.rect(margin, y - 5, 3, 17, stroke=0, fill=1)
-        page.setFillColor(color)
-        page.setFont("Helvetica-Bold", 9)
-        page.drawString(margin + offset, y - 1, label.upper())
-        y -= 11 if band else 7
-        return True
+    story: list = [banner, Spacer(1, 6)]
 
     capture_times = utterance_capture_times(record)
-    events = [event for event in record["events"] if event["verification"] not in {"rejected", "superseded", "deleted"}]
-    pending = [event for event in events if event["verification"] in PENDING]
-    confirmed = [event for event in events if event["verification"] == "confirmed"]
+    all_events = [e for e in record["events"] if e["verification"] not in {"rejected", "superseded", "deleted"}]
+    pending = [e for e in all_events if e["verification"] in PENDING]
+    confirmed = [e for e in all_events if e["verification"] == "confirmed"]
     interventions = completed_interventions(confirmed)
 
-    # 1. Incident & Allergies (concise first-glance triage facts)
+    # 1. Incident & Allergies
     background = (
         ("Incident", [item for item in confirmed if item["fields"].get("category") == "incident"]),
         ("Pickup", [item for item in confirmed if item["fields"].get("category") == "pickup"]),
@@ -233,44 +355,52 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
         ("History", [item for item in confirmed if item["fields"].get("category") == "history"
                      or item["assertion"] == "historical"]),
     )
-    if any(items for _, items in background) and heading("1. Incident & Allergies"):
+    if any(items for _, items in background):
+        story.append(Paragraph("1. INCIDENT & ALLERGIES", sec_style))
         for title, items in background:
             if items:
                 statement = _clean_incident_text(title, items[-1]["text"])
-                clipped = statement[:160] + "..." if len(statement) > 160 else statement
-                write_paragraph(Paragraph(f"<b>{escape(title)}:</b> {escape(clipped)}", normal), gap=3)
-                overflow |= len(items) > 1 or len(statement) > 160
+                story.append(Paragraph(f"<b>{escape(title)}:</b> {escape(statement)}", normal))
 
-    # 2. Clinical Findings (structured findings first; excludes ASR voice-command chatter)
+    # 2. Key Clinical Findings (excludes chatter & duplicate partial stopword spans)
     clinical_findings = [
-        event for event in confirmed
-        if event["kind"] in {"finding", "observation"}
-        and not event["fields"].get("category")
-        and event["assertion"] != "historical"
-        and not _is_chatter_event(event)
+        e for e in confirmed
+        if e["kind"] in {"finding", "observation"}
+        and not e["fields"].get("category")
+        and e["assertion"] != "historical"
+        and not _is_chatter_event(e)
     ]
-    clinical_findings.sort(key=lambda e: (0 if e["kind"] == "finding" else 1, timeline_order(e)))
-    if clinical_findings and heading("2. Key Findings"):
-        for event in clinical_findings[:4]:
-            tag = ""
-            if event["assertion"] == "negated":
-                tag = " <b>[NONE / DENIED]</b>"
-            elif event["assertion"] in {"uncertain", "unknown"}:
-                tag = " [Uncertain]"
-            summary_txt = describe(event)
-            write_paragraph(Paragraph(f"• {escape(summary_txt)}{tag}", featured), gap=2.5)
-        if len(clinical_findings) > 4:
-            overflow = True
+    by_utt: dict[str, dict] = {}
+    unique_findings: list[dict] = []
+    for e in clinical_findings:
+        uid = e.get("utterance_id")
+        if uid and e.get("assertion") == "negated":
+            prev = by_utt.get(f"{uid}:neg")
+            if prev is None or e.get("documentation_quality") == "structured":
+                by_utt[f"{uid}:neg"] = e
+        else:
+            unique_findings.append(e)
+    unique_findings.extend(by_utt.values())
+    unique_findings.sort(key=lambda e: (0 if e["kind"] == "finding" else 1, timeline_order(e)))
 
-    # 3. Vitals Snapshot (compact 2-column grid — Initial -> Latest, no duplicate timestamps)
-    device = [event for event in events if event["kind"] == "device"]
-    spoken_vitals = [event for event in confirmed if event["kind"] == "vital"]
+    if unique_findings:
+        story.append(Paragraph("2. KEY CLINICAL FINDINGS", sec_style))
+        for e in unique_findings[:5]:
+            tag = " <b>[NONE / DENIED]</b>" if e["assertion"] == "negated" else (
+                " [Uncertain]" if e["assertion"] in {"uncertain", "unknown"} else ""
+            )
+            story.append(Paragraph(f"• {escape(describe(e))}{tag}", normal))
+
+    # 3. Vitals & Major Changes (clean 2-column Table + Major Change highlight strip)
+    device = [e for e in all_events if e["kind"] == "device"]
+    spoken_vitals = [e for e in confirmed if e["kind"] == "vital"]
     vital_entries: list[tuple[str, str]] = []
+    major_vital_alerts: list[str] = []
     seen_labels: set[str] = set()
     for source, readings in (("Doc", spoken_vitals), ("Mon", device)):
         grouped: dict[str, list[dict]] = {}
-        for event in readings:
-            grouped.setdefault(event["label"], []).append(event)
+        for e in readings:
+            grouped.setdefault(e["label"], []).append(e)
         for measurement, samples in grouped.items():
             valid = [item for item in samples if item["fields"].get("value") is not None]
             if not valid:
@@ -286,119 +416,232 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
             elif unit == "breaths/min":
                 unit = "/min"
             val_text = f"{first_v} {unit}".strip() if first_v == last_v else f"{first_v} -> {last_v} {unit}".strip()
-            short_name = measurement.replace("Blood Pressure", "BP").replace("Blood pressure", "BP") \
-                .replace("Heart Rate", "HR").replace("Heart rate", "HR") \
+            short_name = (
+                measurement.replace("Blood Pressure", "BP").replace("Blood pressure", "BP")
+                .replace("Heart Rate", "HR").replace("Heart rate", "HR")
                 .replace("Respiratory rate", "RR").replace("Temperature", "Temp").replace("Blood glucose", "Glucose")
+            )
             key = short_name.lower()
             if key in seen_labels:
                 short_name = f"{short_name} ({source})"
             seen_labels.add(key)
             vital_entries.append((short_name, val_text))
+            if alert := _analyze_vital_major(short_name, valid, unit):
+                major_vital_alerts.append(alert)
 
-    if vital_entries and heading("3. Vitals (First -> Latest)"):
-        col_w = usable / 2
-        row_h = 15
+    if vital_entries:
+        story.append(Paragraph("3. VITALS (FIRST -> LATEST)", sec_style))
+        rows = []
         for idx in range(0, len(vital_entries), 2):
-            if y - row_h < 68:
-                overflow = True
-                break
+            pair = []
             for col in range(2):
                 if idx + col < len(vital_entries):
-                    vname, vval = vital_entries[idx + col]
-                    x = margin + col * col_w
-                    page.setFillColor(GRAY)
-                    page.setFont("Helvetica-Bold", 8.5)
-                    page.drawString(x, y - 10, f"{vname}:")
-                    offset_x = page.stringWidth(f"{vname}: ", "Helvetica-Bold", 8.5)
-                    page.setFillColor(NAVY)
-                    page.setFont("Helvetica-Bold", 9.5)
-                    page.drawString(x + offset_x, y - 10, vval)
-            y -= row_h
-        y -= 3
+                    vn, vv = vital_entries[idx + col]
+                    pair.append(Paragraph(f"<font color='#64748B'><b>{escape(vn)}:</b></font> <b>{escape(vv)}</b>", cell_text))
+                else:
+                    pair.append("")
+            rows.append(pair)
+        vtbl = Table(rows, colWidths=[usable / 2, usable / 2])
+        vtbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), ROW_ALT),
+            ("BOX", (0, 0), (-1, -1), 0.5, BORDER_GRAY),
+            ("INNERGRID", (0, 0), (-1, -1), 0.25, BORDER_GRAY),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(vtbl)
+        if major_vital_alerts:
+            alert_html = "<b><font color='#BE123C'>MAJOR VITAL CHANGES / ALERTS:</font></b> " + escape("  •  ".join(major_vital_alerts))
+            alert_tbl = Table([[Paragraph(alert_html, cell_text)]], colWidths=[usable])
+            alert_tbl.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, -1), MAJOR_BAND),
+                ("LINEBEFORE", (0, 0), (0, -1), 3, RED),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]))
+            story.append(Spacer(1, 3))
+            story.append(alert_tbl)
 
-    # 4. Medications & Procedures (only show sections with data; keep exact markup format)
+    # 4. Treatments Given & Verify Pending Interventions
+    story.append(Paragraph("4. TREATMENTS GIVEN", sec_style))
     has_meds = bool(interventions["medication"])
     has_procs = bool(interventions["procedure"])
-    if (has_meds or has_procs) and heading("4. Treatments Given", band=INTERVENTION_BAND):
+    if has_meds or has_procs:
+        treat_rows = []
         for kind in ("medication", "procedure"):
-            rows = sorted(interventions[kind], key=timeline_order)
-            floor = max(72, y - 90)
-            for index, event in enumerate(rows):
-                line = intervention_markup(event, capture_times.get(event.get("utterance_id")))
-                if not write_paragraph(Paragraph("•  " + line, featured), floor):
-                    write(f"{len(rows) - index} more listed in supplement.pdf.", small)
-                    break
-    elif not has_meds and not has_procs:
-        if heading("4. Treatments Given"):
-            write("None confirmed on scene.", small)
+            for e in sorted(interventions[kind], key=timeline_order):
+                line = intervention_markup(e, capture_times.get(e.get("utterance_id")))
+                treat_rows.append([Paragraph("•  " + line, cell_text)])
+        ttbl = Table(treat_rows, colWidths=[usable])
+        ttbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), INTERVENTION_BAND),
+            ("LINEBEFORE", (0, 0), (0, -1), 3, TEAL),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(ttbl)
+    else:
+        story.append(Paragraph("None confirmed on scene.", small))
 
-    # Unconfirmed interventions — list actual pending items clearly so ER staff know what to verify
     review_interventions = [
-        event for event in events
-        if event["kind"] in INTERVENTION_HEADINGS and requires_review(event)
+        e for e in all_events
+        if e["kind"] in INTERVENTION_HEADINGS and requires_review(e)
     ]
-    if review_interventions and heading("Verify Pending Interventions", band=REVIEW_BAND, color=AMBER):
-        for event in review_interventions[:4]:
-            write_paragraph(Paragraph("•  " + escape(describe(event)), featured), gap=2.5)
-        if len(review_interventions) > 4:
-            write(f"+ {len(review_interventions) - 4} more unconfirmed in supplement.pdf.", small)
-            overflow = True
+    if review_interventions:
+        story.append(Paragraph("VERIFY PENDING INTERVENTIONS", amber_sec))
+        rev_rows = [[Paragraph("•  " + escape(describe(e)), cell_text)] for e in review_interventions]
+        rtbl = Table(rev_rows, colWidths=[usable])
+        rtbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), REVIEW_BAND),
+            ("LINEBEFORE", (0, 0), (0, -1), 3, AMBER),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(rtbl)
 
-    # 5. Reactions / Reassessments / Clinical Timeline (filtered of voice noise)
-    reassessments = [item for item in confirmed if any(
-        rel["type"] in {"reassesses", "reportedly_associated_with"} for rel in item.get("relationships", []))]
-    reactions = [item for item in events if item["fields"].get("category") == "reaction"]
-    course = reassessments[-1:] + reactions[-2:]
-    if course and heading("Clinical Changes"):
-        for event in course:
-            write(event_line(event, capture_times.get(event.get("utterance_id"))), small)
-        overflow |= len(reassessments) > 1 or len(reactions) > 2
+    # 5. Event Timeline (IST — Entire Timeline + Full User Narration + Automatic Major Highlights)
+    inactive_utterances = {
+        e.get("utterance_id")
+        for e in record["events"]
+        if e.get("utterance_id") and e["verification"] in {"deleted", "superseded", "rejected"}
+    }
+    active_utterances = {e.get("utterance_id") for e in all_events if e.get("utterance_id")}
+    blocked_utterances = inactive_utterances - active_utterances
 
-    already_listed = {item["id"] for group in interventions.values() for item in group}
-    already_listed.update(item["id"] for item in course)
-    already_listed.update(item["id"] for item in clinical_findings[:4])
-    timeline = [
-        event for event in sorted(events, key=timeline_order)
-        if event["kind"] != "device"
-        and event["id"] not in already_listed
-        and not _is_chatter_event(event)
-        and not (event["verification"] == "confirmed" and event["fields"].get("category") in {
-            "demographics", "incident", "history", "allergies", "pickup"
-        })
-    ]
-    if timeline and heading("5. Other Recorded Events"):
-        for event in timeline[:5]:
-            t_clock = clinical_clock(event, capture_times.get(event.get("utterance_id")), local=True)
-            t_short = t_clock.split(" (")[0]
-            if not write(f"{t_short}  •  {describe(event)}", small):
-                break
-        if len(timeline) > 5:
-            overflow = True
+    events_by_utt: dict[str, list[dict]] = {}
+    standalone_events: list[dict] = []
+    for e in sorted(all_events, key=_event_sort_key):
+        if e["kind"] == "device":
+            continue
+        uid = e.get("utterance_id")
+        if uid:
+            events_by_utt.setdefault(uid, []).append(e)
+        else:
+            standalone_events.append(e)
 
-    if len(device) > 2 or pending:
-        overflow |= len(device) > 2
-    unresolved = Counter(field.replace("_", " ") for event in pending for field in event["unresolved"])
-    if (pending or unresolved) and y > 82:
-        bits = []
-        if pending:
-            bits.append(f"{len(pending)} pending review")
+    timeline_entries: list[tuple[tuple, str, str, bool]] = []
+    seen_uids: set[str] = set()
+
+    for utt in record.get("utterances", []):
+        uid = utt.get("id")
+        if not uid or uid in blocked_utterances:
+            continue
+        seen_uids.add(uid)
+        linked = events_by_utt.get(uid, [])
+        raw_text = (utt.get("text") or "").strip()
+        if not raw_text and linked:
+            raw_text = linked[0].get("text", "")
+        if not raw_text:
+            continue
+        t_ref = linked[0] if linked else {"clinical_time": utt.get("captured_at"), "created_at": utt.get("captured_at", "")}
+        t_str = _short_event_time(t_ref, capture_times)
+        s_key = _event_sort_key(linked[0]) if linked else (1, (1, 0, utt.get("captured_at", "")))
+        is_major = any(_is_major_timeline_event(e) for e in linked)
+        norm_raw = raw_text.rstrip(" .!?").casefold()
+        structured_tags = []
+        for e in linked:
+            if (e["kind"] in {"medication", "procedure", "vital", "finding"}
+                    and e.get("documentation_quality") in {"structured", "manual"}
+                    and not _is_chatter_event(e)):
+                tag_txt = (
+                    f"{e['label'].capitalize()} denied [NONE]"
+                    if e.get("assertion") == "negated"
+                    else describe(e)
+                )
+                if tag_txt.rstrip(" .!?").casefold() != norm_raw:
+                    structured_tags.append(tag_txt)
+        summary_suffix = f"<br/><font color='#1D4ED8'><i>-> {escape(' | '.join(dict.fromkeys(structured_tags)))}</i></font>" if structured_tags else ""
+        badge = "<b><font color='#BE123C'>[MAJOR]</font></b> " if is_major else ""
+        timeline_entries.append((s_key, t_str, f"{badge}“{escape(raw_text)}”{summary_suffix}", is_major))
+
+    for uid, linked in events_by_utt.items():
+        if uid in seen_uids or uid in blocked_utterances:
+            continue
+        primary = sorted(linked, key=lambda e: (0 if e.get("documentation_quality") == "structured" else 1))[0]
+        raw_text = (primary.get("text") or "").strip() or describe(primary)
+        t_str = _short_event_time(primary, capture_times)
+        is_major = any(_is_major_timeline_event(e) for e in linked)
+        badge = "<b><font color='#BE123C'>[MAJOR]</font></b> " if is_major else ""
+        timeline_entries.append((_event_sort_key(primary), t_str, f"{badge}{escape(raw_text)}", is_major))
+
+    for e in standalone_events:
+        if _is_chatter_event(e):
+            continue
+        t_str = _short_event_time(e, capture_times)
+        is_major = _is_major_timeline_event(e)
+        badge = "<b><font color='#BE123C'>[MAJOR]</font></b> " if is_major else ""
+        timeline_entries.append((_event_sort_key(e), t_str, f"{badge}{escape(describe(e))}", is_major))
+
+    if major_vital_alerts:
+        last_dev = device[-1] if device else (spoken_vitals[-1] if spoken_vitals else None)
+        t_v = _short_event_time(last_dev, capture_times) if last_dev else _short_clock(generated_at, include_seconds=True)
+        v_key = _event_sort_key(last_dev) if last_dev else (1, (1, 0, generated_at))
+        for alert in major_vital_alerts:
+            timeline_entries.append((v_key, t_v, f"<b><font color='#BE123C'>[MAJOR VITAL]</font></b> {escape(alert)}", True))
+
+    timeline_entries.sort(key=lambda item: item[0])
+
+    if timeline_entries:
+        story.append(Paragraph("5. EVENT TIMELINE (IST)", sec_style))
+        tl_rows = []
+        tl_styles = [
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.35, BORDER_GRAY),
+        ]
+        for row_idx, (_sk, t_str, html_desc, is_major) in enumerate(timeline_entries):
+            tl_rows.append([Paragraph(escape(t_str), cell_time), Paragraph(html_desc, cell_text)])
+            if is_major:
+                tl_styles.append(("BACKGROUND", (0, row_idx), (-1, row_idx), MAJOR_BAND))
+                tl_styles.append(("LINEBEFORE", (0, row_idx), (0, row_idx), 3, RED))
+            elif row_idx % 2 == 1:
+                tl_styles.append(("BACKGROUND", (0, row_idx), (-1, row_idx), ROW_ALT))
+        tl_tbl = Table(tl_rows, colWidths=[116, usable - 116], repeatRows=0)
+        tl_tbl.setStyle(TableStyle(tl_styles))
+        story.append(tl_tbl)
+
+    if pending:
+        unresolved = Counter(field.replace("_", " ") for e in pending for field in e["unresolved"])
+        bits = [f"{len(pending)} pending review"]
         if unresolved:
-            bits.append("missing: " + ", ".join(f"{k} ({v})" for k, v in sorted(unresolved.items())))
-        write("Note: " + " • ".join(bits), small)
+            bits.append("missing fields: " + ", ".join(f"{k} ({v})" for k, v in sorted(unresolved.items())))
+        story.append(Spacer(1, 6))
+        story.append(Paragraph("Review note: " + escape(" • ".join(bits)), small))
 
-    if overflow:
-        page.setFillColor(AMBER)
-        page.setFont("Helvetica-Bold", 8.5)
-        page.drawString(margin, 52, "Full timeline & raw telemetry in supplement.pdf")
+    gen_ist = _short_clock(generated_at, include_year=True)
 
-    page.setStrokeColor(colors.HexColor("#CBD5E1"))
-    page.line(margin, 42, width - margin, 42)
-    page.setFillColor(GRAY)
-    page.setFont("Helvetica", 8)
-    page.drawString(margin, 28, f"Case {report_id[:8]}   •   Generated {_short_clock(generated_at)}")
-    page.drawRightString(width - margin, 28, "Page 1 / 1")
-    page.save()
-    return overflow
+    def footer(canvas_obj, doc_obj):
+        canvas_obj.saveState()
+        canvas_obj.setStrokeColor(BORDER_GRAY)
+        canvas_obj.line(margin, 38, width - margin, 38)
+        canvas_obj.setFillColor(GRAY)
+        canvas_obj.setFont("Helvetica", 8)
+        canvas_obj.drawString(margin, 24, f"Case {report_id[:8]}   •   Generated {gen_ist}")
+        canvas_obj.drawRightString(width - margin, 24, f"Page {doc_obj.page}")
+        canvas_obj.restoreState()
+
+    SimpleDocTemplate(
+        str(path),
+        pagesize=A4,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=26,
+        bottomMargin=48,
+        title="Ambulance Handover",
+    ).build(story, onFirstPage=footer, onLaterPages=footer)
+
+    return len(device) > 2 or len(timeline_entries) > 8 or bool(all_events)
 
 
 def timeline_order(event: dict) -> tuple:

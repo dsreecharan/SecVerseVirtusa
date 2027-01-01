@@ -366,43 +366,73 @@ def test_emergency_handover_pdf_filters_voice_chatter_and_highlights_clinical_fa
         "status": "closed",
         "started_at": "2027-01-01T01:13:15.773+00:00",
         "closed_at": "2027-01-01T01:23:38.961+00:00",
-        "utterances": [],
+        "utterances": [
+            {"id": "u1", "text": "The location fell from a bicycle", "captured_at": "2027-01-01T01:14:27+00:00"},
+            {"id": "u2", "text": "No known allergies", "captured_at": "2027-01-01T01:14:50+00:00"},
+            {"id": "u3", "text": "Patient reports severe left shoulder pain", "captured_at": "2027-01-01T01:15:08+00:00"},
+            {"id": "u4", "text": "There is no chest pain", "captured_at": "2027-01-01T01:15:40+00:00"},
+            {"id": "u5", "text": "Epinephrine 1mg pushed intravenously", "captured_at": "2027-01-01T01:17:43+00:00"},
+        ],
         "patient": {"id": "SIM-3D091C24", "age": "44"},
         "events": [
             {"id": "e1", "kind": "observation", "label": "Confirm the entry", "text": "Confirm the entry",
              "verification": "confirmed", "assertion": "reported", "documentation_quality": "verbatim",
-             "fields": {}, "unresolved": [], "created_at": "2027-01-01T01:13:31+00:00", "clinical_time": "01:13"},
+             "fields": {}, "unresolved": [], "created_at": "2027-01-01T01:13:31+00:00", "clinical_time": "2027-01-01T01:13:31+00:00", "time_source": "narration"},
+            {"id": "e1b", "kind": "finding", "label": "Confirm", "text": "Confirm all",
+             "verification": "confirmed", "assertion": "reported", "documentation_quality": "partial",
+             "fields": {}, "unresolved": [], "created_at": "2027-01-01T01:14:50+00:00", "clinical_time": "2027-01-01T01:14:50+00:00", "time_source": "narration"},
             {"id": "e2", "kind": "observation", "label": "Fun", "text": "Fun",
              "verification": "confirmed", "assertion": "reported", "documentation_quality": "verbatim",
-             "fields": {}, "unresolved": [], "created_at": "2027-01-01T01:14:10+00:00", "clinical_time": "01:14"},
-            {"id": "e3", "kind": "observation", "label": "Incident", "text": "The location fell from a bicycle",
+             "fields": {}, "unresolved": [], "created_at": "2027-01-01T01:14:10+00:00", "clinical_time": "2027-01-01T01:14:10+00:00", "time_source": "narration"},
+            {"id": "e3", "utterance_id": "u1", "kind": "observation", "label": "Incident", "text": "The location fell from a bicycle",
              "verification": "confirmed", "assertion": "reported", "documentation_quality": "structured",
-             "fields": {"category": "incident"}, "unresolved": [], "created_at": "2027-01-01T01:14:27+00:00", "clinical_time": "01:14"},
-            {"id": "e4", "kind": "observation", "label": "Allergies", "text": "No known allergies",
+             "fields": {"category": "incident"}, "unresolved": [], "created_at": "2027-01-01T01:14:27+00:00", "clinical_time": "2027-01-01T01:14:27+00:00", "time_source": "narration"},
+            {"id": "e4", "utterance_id": "u2", "kind": "observation", "label": "Allergies", "text": "No known allergies",
              "verification": "confirmed", "assertion": "negated", "documentation_quality": "structured",
-             "fields": {"category": "allergies"}, "unresolved": [], "created_at": "2027-01-01T01:14:50+00:00", "clinical_time": "01:14"},
-            {"id": "e5", "kind": "finding", "label": "left shoulder pain", "text": "Patient reports severe left shoulder pain",
+             "fields": {"category": "allergies"}, "unresolved": [], "created_at": "2027-01-01T01:14:50+00:00", "clinical_time": "2027-01-01T01:14:50+00:00", "time_source": "narration"},
+            {"id": "e5", "utterance_id": "u3", "kind": "finding", "label": "left shoulder pain", "text": "Patient reports severe left shoulder pain",
              "verification": "confirmed", "assertion": "reported", "documentation_quality": "structured",
              "fields": {"laterality": "left", "severity": "severe", "site": "shoulder"}, "unresolved": [],
-             "created_at": "2027-01-01T01:15:08+00:00", "clinical_time": "01:15"},
+             "created_at": "2027-01-01T01:15:08+00:00", "clinical_time": "2027-01-01T01:15:08+00:00", "time_source": "narration"},
+            {"id": "e5b", "utterance_id": "u4", "kind": "finding", "label": "is", "text": "There is no chest pain",
+             "verification": "confirmed", "assertion": "negated", "documentation_quality": "partial",
+             "fields": {}, "unresolved": [], "created_at": "2027-01-01T01:15:40+00:00", "clinical_time": "2027-01-01T01:15:40+00:00", "time_source": "narration"},
+            {"id": "e5c", "utterance_id": "u4", "kind": "finding", "label": "chest pain", "text": "There is no chest pain",
+             "verification": "confirmed", "assertion": "negated", "documentation_quality": "structured",
+             "fields": {"site": "chest"}, "unresolved": [], "created_at": "2027-01-01T01:15:40+00:00", "clinical_time": "2027-01-01T01:15:40+00:00", "time_source": "narration"},
             {"id": "e6", "kind": "vital", "label": "Blood Pressure", "text": "Blood pressure is 120 over 80 mmHg",
              "verification": "confirmed", "assertion": "reported", "documentation_quality": "structured",
              "fields": {"value": "120/80", "unit": "mmHg"}, "unresolved": [],
-             "created_at": "2027-01-01T01:16:50+00:00", "clinical_time": "01:16"},
-            {"id": "e7", "kind": "medication", "label": "Epinephrine", "text": "Epinephrine 1mg pushed intravenously",
+             "created_at": "2027-01-01T01:16:50+00:00", "clinical_time": "2027-01-01T01:16:50+00:00", "time_source": "narration"},
+            {"id": "d1", "kind": "device", "label": "Heart rate", "text": "Heart rate 103 bpm",
+             "verification": "simulated", "assertion": "measured", "documentation_quality": "structured",
+             "fields": {"value": 103, "unit": "bpm"}, "unresolved": [],
+             "created_at": "2027-01-01T01:21:27+00:00", "clinical_time": "2027-01-01T01:21:27+00:00", "time_source": "device"},
+            {"id": "d2", "kind": "device", "label": "Heart rate", "text": "Heart rate 97 bpm",
+             "verification": "simulated", "assertion": "measured", "documentation_quality": "structured",
+             "fields": {"value": 97, "unit": "bpm"}, "unresolved": [],
+             "created_at": "2027-01-01T01:22:20+00:00", "clinical_time": "2027-01-01T01:22:20+00:00", "time_source": "device"},
+            {"id": "e7", "utterance_id": "u5", "kind": "medication", "label": "Epinephrine", "text": "Epinephrine 1mg pushed intravenously",
              "verification": "pending", "assertion": "completed", "documentation_quality": "structured",
              "fields": {"dose": "1", "dose_unit": "mg", "route": "intravenously"}, "unresolved": [],
-             "created_at": "2027-01-01T01:17:43+00:00", "clinical_time": "01:17"},
+             "created_at": "2027-01-01T01:17:43+00:00", "clinical_time": "2027-01-01T01:17:43+00:00", "time_source": "narration"},
         ],
     }
     pdf_path = tmp_path / "handover.pdf"
     summary_pdf(pdf_path, record, "DRAFT / UNRESOLVED", "ed490128-04d4-4d71-aa69-94a19c8779f8", "2027-01-01T06:17:10+00:00")
     with closing(pypdfium2.PdfDocument(str(pdf_path))) as pdf:
-        text = pdf[0].get_textpage().get_text_bounded()
-    assert "AMBULANCE HANDOVER" in text
-    assert "Confirm the entry" not in text
-    assert "\nFun" not in text and "Fun" not in text
-    assert "Fell from a bicycle" in text
-    assert "No known allergies" in text
-    assert "120/80 mmHg" in text
-    assert "Epinephrine" in text
+        full_text = "\n".join(page.get_textpage().get_text_bounded() for page in pdf)
+    assert "AMBULANCE HANDOVER" in full_text
+    assert "5. EVENT TIMELINE (IST)" in full_text
+    assert "01 Jan 06:45:08 IST" in full_text
+    assert "Confirm" not in full_text.split("5. EVENT TIMELINE")[0]
+    assert "Fell from a bicycle" in full_text
+    assert "No known allergies" in full_text
+    assert "120/80 mmHg" in full_text
+    assert "MAJOR VITAL CHANGES / ALERTS:" in full_text
+    assert "[MAJOR VITAL]" in full_text
+    assert "[MAJOR]" in full_text
+    assert "Epinephrine 1mg pushed intravenously" in full_text
+    assert full_text.split("5. EVENT TIMELINE")[0].count("There is no chest pain") == 1
+    assert full_text.split("5. EVENT TIMELINE")[1].count("There is no chest pain") == 1
+    assert "Chest pain denied [NONE]" in full_text
