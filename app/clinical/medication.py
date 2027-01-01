@@ -118,7 +118,17 @@ def ingredient_names() -> frozenset[str]:
     names = path.read_text(encoding="utf-8").splitlines()
     base = {line for line in names if line and not line.startswith("#")}
     generics, brands, synonyms, _ = global_drug_catalog()
-    return frozenset(base | generics | brands | synonyms.keys() | BRANDS.keys() | GENERIC_ALIASES.keys())
+    return frozenset(
+        base
+        | generics
+        | brands
+        | synonyms.keys()
+        | BRANDS.keys()
+        | GENERIC_ALIASES.keys()
+        | set(BRANDS.values())
+        | set(GENERIC_ALIASES.values())
+        | set(synonyms.values())
+    )
 
 
 def common_dosages(name: str) -> tuple[str, ...]:

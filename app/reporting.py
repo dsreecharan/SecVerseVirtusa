@@ -259,10 +259,23 @@ def _is_major_timeline_event(event: dict) -> bool:
         if any(w in lbl for w in ("chest pain", "breath", "bleed", "unresponsive", "arrest", "shock", "fracture", "pain")):
             return True
     if kind == "vital":
+        lbl = (event.get("label") or "").lower()
         val = str((event.get("fields") or {}).get("value", ""))
         bp = _parse_bp(val)
         if bp and (bp[0] < 90 or bp[0] >= 160):
             return True
+        num = _parse_num(val)
+        if num is not None:
+            if ("spo2" in lbl or "saturation" in lbl) and num < 94:
+                return True
+            if ("heart" in lbl or "pulse" in lbl) and (num >= 100 or num < 55):
+                return True
+            if ("glucose" in lbl or "sugar" in lbl) and (num < 70 or num >= 200):
+                return True
+            if "temp" in lbl and (num >= 38.0 or num <= 35.5):
+                return True
+            if "respirat" in lbl and (num >= 22 or num < 10):
+                return True
     return False
 
 
@@ -718,10 +731,12 @@ def fhir_lite(record: dict, export_id: str, timestamp: str) -> dict:
                         "_effectiveDateTime": {"extension": [
                             {"url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason", "valueCode": "unknown"}]},
                         "dosage": dosage}
-        elif kind in {"finding", "observation", "vital"} and assertion in {"reported", "present", "observed"}:
+        elif kind in {"finding", "observation", "vital"} and assertion in {"reported", "present", "observed", "negated"}:
             resource = {**common, "resourceType": "Observation", "status": "final",
                         "code": {"text": event["label"]}, "encounter": {"reference": encounter_url},
                         "valueString": describe(event)}
+            if assertion == "negated":
+                resource["interpretation"] = [{"coding": [{"code": "NEG", "display": "Negated / Absent"}]}]
         else:
             continue
         captured_at = capture_times.get(event.get("utterance_id"))

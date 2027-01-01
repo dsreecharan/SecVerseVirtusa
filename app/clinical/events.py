@@ -36,7 +36,8 @@ UNKNOWN_VITAL = re.compile(r"\b(?:unavailable|unknown|unable to (?:get|measure|o
                            re.I)
 COMPLETED = {
     "medication": re.compile(r"\b(?:given|gave|administered|received|took|taken|injected|delivered|"
-                             r"pushed|bolused|infused|hung|nebuli[sz]ed|flushed)\b", re.I),
+                             r"pushed|bolused|infused|hung|nebuli[sz]ed|flushed|"
+                             r"placed|chewed|swallowed|applied|inhaled|instilled|sprayed|sucked)\b", re.I),
     "procedure": re.compile(r"\b(?:appl(?:y|ied)|started|performed|placed|completed|inserted|intubated|established|"
                             r"splinted|suctioned|defibrillated|positioned|given|administered|delivered|done|put|cannulated|"
                             r"decompressed|packed|ventilated|shocked|paced|immobilized|extricated|secured)\b", re.I),
@@ -44,7 +45,8 @@ COMPLETED = {
 MEDICATION_CUES = re.compile(r"\b(?:administer\w*|medications?|dose|dosage|give|gave|given|receiv\w+|"
                              r"takes?|taking|taken|took|withheld|tablets?|injected|prescribed|provid\w+|"
                              r"deliver\w*|pushed|push(?:es)?|bolus(?:ed)?|infus\w*|hung|nebuli[sz]\w*|"
-                             r"flushed|consider\w*|attempt\w*|planned)\b", re.I)
+                             r"flushed|placed|chew(?:ed|ing)?|swallow(?:ed|ing)?|inhal\w*|instill\w*|spray\w*|"
+                             r"consider\w*|attempt\w*|planned)\b", re.I)
 DOSE_NAME = re.compile(r"^\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z-]{2,79})\b", re.I)
 PROCEDURE_CUES = re.compile(r"\b(?:procedures?|interventions?|perform\w*|complet\w*|appl\w+|placed|established|"
                             r"insert\w*|started|attempt\w*|underwent|planned|intubated|splinted|delivered|done|put|cannulated|"
@@ -54,7 +56,7 @@ PROCEDURES = {
     "Oxygen administration": r"oxygen(?: therapy| administration| support)?|non[- ]?rebreather|nasal cannula|high[- ]flow oxygen",
     "IO cannulation": r"i\.?o\.?\s+(?:cannulation|cannula|access|line|insertion|drill)|intraosseous (?:cannulation|access|line|insertion)",
     "IV cannulation": r"iv (?:cannulation|cannula|access|line|insertion)|i\.?v\.?\s+cannula(?:tion)?|venflon(?: cannula)?|peripheral (?:i\.?v\.? )?cannula(?:tion)?|(?:insert|start|place|establish)\w* (?:an? )?iv(?: access| line)?",
-    "Airway intervention": r"airway (?:intervention|adjunct|management)|intubation|intubated|bag valve mask|bvm|supraglottic airway|king airway|i[- ]?gel",
+    "Airway intervention": r"airway (?:intervention|adjunct|management)|intubation|intubated|bag valve mask|bvm|ambu\s*bag(?:\s+ventilation)?|supraglottic airway|king airway|i[- ]?gel",
     "Airway suction": r"(?:airway |oral )?suction(?:ed|ing)?",
     "Wound dressing": r"(?:wound |sterile |pressure )?dressing|wound packing",
     "Bleeding control": r"(?:bleeding|haemorrhage|hemorrhage) control|direct pressure|hemostatic gauze",
@@ -370,7 +372,7 @@ def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]
             continue
         if REPORT.fullmatch(item.text):
             continue
-        if item.kind == "finding" and item.text.casefold().strip() in FINDING_MODIFIERS:
+        if item.kind == "finding" and (item.text.casefold().strip() in FINDING_MODIFIERS or normalize_route(item.text)):
             continue
         if item.kind == "medication" and not medication_context:
             continue
