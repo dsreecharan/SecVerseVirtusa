@@ -48,7 +48,6 @@ _WAKE_GREETINGS = frozenset({"hey", "hi", "ok", "okay", "yo", "a", "the", "uh"})
 
 _NATIVE_WAKE_MODELS = {
     "hey_secverse_v0.1.onnx": "hey secverse",
-    "hey_jarvis_v0.1.onnx": "hey jarvis",
 }
 
 

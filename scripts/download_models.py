@@ -32,7 +32,6 @@ PIPER_REVISION = "7e394cbe8861b97c4b4bccbae60f2ce57dcd916f"
 
 RELEASE_FILES = (
     ("embedding_model.onnx", "wakeword/embedding_model.onnx"),
-    ("hey_jarvis_v0.1.onnx", "wakeword/hey_jarvis_v0.1.onnx"),
     ("melspectrogram.onnx", "wakeword/melspectrogram.onnx"),
     ("silero_vad.onnx", "vad/silero_vad.onnx"),
 )

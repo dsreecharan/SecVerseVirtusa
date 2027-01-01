@@ -93,4 +93,4 @@ def test_complete_setup_batch_script_structure():
     assert "scripts.download_models" in text
     assert "Run Diagnostics.bat" in text
     assert "Run SecVerse.bat" in text
-    assert len(_manifest_hashes()) == 12
+    assert len(_manifest_hashes()) == 11
