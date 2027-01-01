@@ -21,8 +21,9 @@ from app.settings import Settings, offline_environment
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 CLINICAL_HOTWORDS = (
-    "SecVerse, Hey SecVerse, "
-    "Aspirin, Epinephrine, Morphine, Fentanyl, Midazolam, Ondansetron, Salbutamol, Albuterol, Diphenhydramine, "
+    "SecVerse, Hey SecVerse, Close encounter, Confirm close, Confirm all, Correct the entry, "
+    "Read back pending entries, Tourniquet, Midazolam, "
+    "Aspirin, Epinephrine, Morphine, Fentanyl, Ondansetron, Salbutamol, Albuterol, Diphenhydramine, "
     "Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, Dextrose, Oxygen, Pain score, "
     "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous."
 )
@@ -221,7 +222,8 @@ class Whisper:
             if not text or text.casefold() == prompt_cf or _HALLUCINATION_RE.match(text):
                 continue
             no_speech = float(getattr(segment, "no_speech_prob", 0.0) or 0.0)
-            if no_speech > 0.78 and float(segment.avg_logprob) < -1.05:
+            avg_logprob = float(segment.avg_logprob)
+            if avg_logprob < -0.95 or (no_speech > 0.65 and avg_logprob < -0.80):
                 continue
             kept.append({
                 "start_seconds": float(segment.start),

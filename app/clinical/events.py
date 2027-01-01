@@ -15,7 +15,7 @@ SITE = (r"shoulder|wrist|forearm|upper arm|elbow|hand|ankle|foot|toe|knee|thigh|
         r"neck|back|chest|abdomen|head|face|scalp|finger")
 SEVERITY = r"mild|moderate|severe"
 ACTION = re.compile(r"\b(?:gave|give|given|administer\w*|receiv\w+|pushed|bolused|infused|hung|"
-                    r"performed|placed|applied|inserted|started|completed|delivered|established|withheld|"
+                    r"performed|placed|appl(?:y|ied)|inserted|started|completed|delivered|established|withheld|"
                     r"consider\w*|attempt\w*|plan\w*|decompressed|packed|ventilated|shocked|paced|immobilized|extricated|secured)\b", re.I)
 REPORT = re.compile(r"\b(?:denies|reports|states|notes|complains|reported|shows|observed)\b", re.I)
 FINDING_MODIFIERS = {"worse", "worsened", "better", "easier", "improved", "mild", "moderate", "severe"}
@@ -34,7 +34,7 @@ UNKNOWN_VITAL = re.compile(r"\b(?:unavailable|unknown|unable to (?:get|measure|o
 COMPLETED = {
     "medication": re.compile(r"\b(?:given|gave|administered|received|took|taken|injected|delivered|"
                              r"pushed|bolused|infused|hung|nebuli[sz]ed|flushed)\b", re.I),
-    "procedure": re.compile(r"\b(?:applied|started|performed|placed|completed|inserted|intubated|established|"
+    "procedure": re.compile(r"\b(?:appl(?:y|ied)|started|performed|placed|completed|inserted|intubated|established|"
                             r"splinted|suctioned|defibrillated|positioned|given|administered|delivered|"
                             r"decompressed|packed|ventilated|shocked|paced|immobilized|extricated|secured)\b", re.I),
 }

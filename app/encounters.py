@@ -45,11 +45,14 @@ ALIASES = {
                      "confirm last", "confirm last entry", "confirm the last entry",
                      "confirm latest", "confirm latest entry", "confirm the latest entry"},
     "confirm_all": {"confirm all entries", "confirm all", "confirm every entry", "confirm all pending",
-                    "confirm all pending entries", "confirm everything", "approve all", "approve all entries"},
+                    "confirm all pending entries", "confirm the pending entries", "confirm pending entries",
+                    "confirm everything", "approve all", "approve all entries"},
     "reject": {"reject", "reject that", "reject that entry", "reject the entry", "reject entry",
                "cancel entry", "discard", "discard that"},
     "defer": {"skip this clarification", "defer clarification", "skip entry", "skip", "skip that",
-              "defer", "defer that", "leave that pending"},
+              "skip it", "skip this", "skip this entry", "skip the entry", "skip the last entry",
+              "skip previous", "skip previous entry", "defer", "defer that", "defer this",
+              "defer the entry", "defer the last entry", "leave that pending"},
     "correct": {"correct the last medication entry", "correct last medication entry", "correct that medication"},
     "correct_vital": {"correct the last vital sign", "correct that vital sign", "correct the measurement", "change the last reading"},
     "correct_procedure": {"correct the last procedure", "correct that procedure"},
@@ -65,6 +68,7 @@ ALIASES = {
                 "give me the summary", "give me a summary", "summary", "summarize", "read summary",
                 "prepare the handover", "what findings have we confirmed", "what have we confirmed", "confirmed findings"},
     "close": {"close encounter", "close the encounter", "close this encounter", "closed encounter",
+              "close and counter", "close counter", "close an encounter",
               "end encounter", "end the encounter", "end this encounter",
               "finish encounter", "finish the encounter", "finish this encounter",
               "close patient chart", "close the chart"},
@@ -145,7 +149,7 @@ def parse_intent(text: str) -> str | None:
     for candidate in candidates:
         if candidate in SLOT_LABELS:
             return "dictation_prompt"
-        if re.fullmatch(r"(?:readback|readvac|read back) pending entr(?:y|ies)", candidate):
+        if re.fullmatch(r"(?:readback|readvac|read back)\s+(?:the\s+)?(?:pending|pendering)\s+entr(?:y|ies)", candidate):
             return "read"
         if re.fullmatch(r"the previous (?:blood pressure|heart rate|oxygen saturation) reading was incorrect", candidate):
             return "correct_named_vital"
@@ -237,8 +241,8 @@ class Encounters:
         self.spoken_review: tuple[ReviewTarget, str] | None = None
         self.heard_entries: dict[EntryTarget, str] = {}
 
-    def mark_readback_delivered(self, target: ReviewTarget | None) -> None:
-        self.spoken_review = (target, utc_now()) if target else None
+    def mark_readback_delivered(self, target: ReviewTarget | None, *, delivered_at: str | None = None) -> None:
+        self.spoken_review = (target, delivered_at or utc_now()) if target else None
         if self.spoken_review and target[0] != self.active_id and isinstance(target[1], int):
             self.heard_entries[(target[0], target[1])] = self.spoken_review[1]
 
@@ -277,6 +281,17 @@ class Encounters:
         if not text or len(text) > 16000:
             return Reply("Please repeat a shorter statement.")
         intent = parse_intent(text)
+        if intent is None:
+            sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+            if len(sentences) >= 2 and any(
+                parse_intent(part) in {"confirm", "confirm_last", "confirm_all", "defer", "reject",
+                                       "close", "close_confirm", "cancel_close", "summary", "voice_standby"}
+                for part in sentences
+            ):
+                last_reply = Reply("No documentation was captured.")
+                for part in sentences:
+                    last_reply = self.handle(part, source)
+                return last_reply
         if intent == "start":
             return self.start(source)
         if intent == "voice_standby":
@@ -616,7 +631,7 @@ class Encounters:
             self.store.save(current, "entry_read_back", {"event_id": selected["id"]})
             return Reply(describe(selected) + " Say confirm, reject, or skip this clarification.",
                          review_target=self.target(selected))
-        if intent == "confirm_last":
+        if intent == "confirm_last" or (intent in {"defer", "reject"} and not selected):
             selected = pending[-1]
         if not selected and len(pending) != 1:
             return Reply("Several entries await verification. Say read back pending entries first.")
@@ -896,8 +911,15 @@ class Encounters:
         current = self.active()
         if not current:
             return Reply("Say start a new encounter to begin.")
+        pending = sorted((event for event in current["events"] if event["verification"] in PENDING),
+                         key=lambda event: event["verification"] == "deferred")
         if event_id and any(item["id"] == event_id and item["verification"] in PENDING for item in current["events"]):
             current["focus"] = event_id
+        elif pending and not any(item["id"] == current.get("focus") for item in pending):
+            if intent in {"confirm", "confirm_last", "defer", "reject"}:
+                current["focus"] = pending[-1]["id"]
+            elif intent in {"read", "read_medication"}:
+                current["focus"] = pending[0]["id"]
         return self.review(current, intent, {"source": "manual", "captured_at": utc_now()})
 
     def manual_edit(self, event_id: str, new_text: str, clinical_time_text: str = "") -> Reply:

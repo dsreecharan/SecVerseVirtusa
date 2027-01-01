@@ -916,7 +916,7 @@ class Window(QMainWindow):
         worker.simulator_preview.connect(self.update_simulator_preview)
         worker.records.connect(self.update_records)
         worker.transcript.connect(self.add_transcript)
-        worker.response.connect(self.assistant_reply.setPlainText)
+        worker.response.connect(self._handle_worker_response)
         worker.diagnostics.connect(self.update_diagnostics)
         worker.report.connect(self.show_report)
         worker.export_failed.connect(lambda error: self.report_status.setText(f"Export failed. {error}"))
@@ -962,6 +962,11 @@ class Window(QMainWindow):
         self.inspect_event()
         if detail.get("fallback"):
             self.show_problem("Whisper fell back to CPU. " + detail["fallback"])
+
+    def _handle_worker_response(self, text: str) -> None:
+        self.assistant_reply.setPlainText(text)
+        if text and hasattr(self, "confirmation_hint"):
+            self.confirmation_hint.setText(text[:115])
 
     def _update_clinical_backend_label(self, status: str) -> None:
         detail = getattr(self, "_runtime_detail", None)

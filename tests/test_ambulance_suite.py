@@ -269,3 +269,139 @@ def test_confirm_previous_and_confirm_all_single_turn(ems):
     assert final_statuses["shortness of breath"] == "confirmed"
     assert final_statuses["Blood Pressure"] == "confirmed"
     assert final_statuses["Aspirin"] == "pending"
+
+
+def test_skip_compound_utterances_bargein_confirm_and_ui_buttons(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from queue import Queue
+    from threading import Event, Lock
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication
+    import app.worker as worker_mod
+    from app.audio.capture import Capture
+    from app.ui import Window
+    from app.worker import Worker
+
+    enc = Encounters(Store(tmp_path), lambda _: [])
+    enc.start()
+
+    # 1. Compound utterances ("No known allergies. Confirm all.", "Confirm the entry. Patient age is 44 years.")
+    enc.handle("Patient name is Jordan Vale.")
+    rep = enc.handle("Confirm the entry. Patient age is 44 years.")
+    assert enc.active()["patient"]["name"] == "Jordan Vale"
+    assert enc.active()["events"][-1]["fields"]["age"] == "44"
+    assert "confirm" not in [e["label"].casefold() for e in enc.active()["events"]]
+    rep2 = enc.handle("No known allergies. Confirm all.")
+    assert "Confirmed" in rep2.text
+    assert enc.active()["patient"]["age"] == "44"
+
+    # 2. "Skip" works cleanly even when multiple pending entries exist with focus=None
+    enc.handle("Patient has severe chest pain and shortness of breath.")
+    enc.handle("Patient has dizziness.")
+    skip_reply = enc.handle("Skip.")
+    assert "Entry deferred." in skip_reply.text
+    dizz = next(e for e in enc.active()["events"] if e["label"] == "dizziness")
+    assert dizz["verification"] == "deferred"
+
+    # 3. Barge-in interrupting readback of "dizziness" with "Confirm" marks readback delivered & confirms it
+    read_reply = enc.handle("Read back pending entries.")
+    worker = Worker(Settings(tmp_path, tmp_path, barge_in=True), listen=True)
+    worker.current = enc.active()
+    detector = SimpleNamespace(frame_size=512, reset=lambda: None, score=lambda samples: 0.9 if samples.any() else 0.0)
+    worker.segmenter = Segmenter(detector, silence_seconds=0.32, onset_frames=2, min_voiced_frames=2)
+
+    capture = Capture.__new__(Capture)
+    capture.frames = Queue(maxsize=16)
+    capture.enabled = Event()
+    capture.enabled.set()
+    capture.gate = Lock()
+    capture.lost = False
+    capture.clear = lambda: None
+    monkeypatch.setattr(worker_mod, "is_headphone_output", lambda _d: True)
+    worker.capture = capture
+    worker.pending_voice = read_reply.text
+    worker.pending_review = read_reply.review_target
+
+    def fake_play_interrupted(text, cancel, *, device=None, on_level=None, on_tick=None):
+        for _ in range(3):
+            capture._receive(np.full(CHUNK, 900, dtype=np.int16).tobytes(), CHUNK, None,
+                             SimpleNamespace(input_overflow=False))
+            if on_tick:
+                on_tick()
+            if cancel.is_set():
+                return SimpleNamespace(output_tick=1.0, completed=False)
+        return SimpleNamespace(output_tick=1.0, completed=True)
+
+    worker.service = SimpleNamespace(
+        encounters=enc, vad=detector, wake=SimpleNamespace(reset=lambda: None),
+        piper=SimpleNamespace(play_interruptible=fake_play_interrupted),
+    )
+    worker.play_when_idle()
+    assert worker.playback_cancel.is_set()
+    confirm_reply = enc.handle("Confirm.", {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"})
+    assert "Entry confirmed." in confirm_reply.text
+
+    # 4. All Overview & Clinical Timeline UI buttons respond cleanly even without manual row selection
+    app = QApplication.instance() or QApplication([])
+    assert app
+    win = Window(Settings(tmp_path, tmp_path), listen=True, start_worker=False)
+    try:
+        win.worker = Worker(Settings(tmp_path, tmp_path), listen=True)
+        win.worker.service = SimpleNamespace(
+            encounters=enc, store=enc.store, vad=detector,
+            wake=SimpleNamespace(reset=lambda: None),
+            export=lambda *_a: SimpleNamespace(folder=tmp_path, status="REVIEWED", report_id="r1", encounter_id=enc.active_id),
+            report_path=lambda *_a: None,
+        )
+        win.worker.segmenter = Segmenter(detector, silence_seconds=0.32)
+        win.worker.standby_segmenter = Segmenter(detector, silence_seconds=0.32)
+        win.worker.response.connect(win._handle_worker_response)
+        win.worker.snapshot.connect(win.update_snapshot)
+        win.ready({"execution_mode": "both", "whisper": "cuda / int8_float16",
+                   "clinical": "4 local models / CPU", "audio": "CPU", "fallback": None, "note": ""})
+        win.worker.publish()
+        app.processEvents()
+
+        # Overview Confirm all button confirms remaining chest pain + shortness of breath
+        assert win.overview_confirm_all_btn.isEnabled()
+        win.overview_confirm_all_btn.click()
+        win.worker.check_command()
+        app.processEvents()
+        assert all(e["verification"] == "confirmed" for e in enc.active()["events"])
+
+        # Add a pending item and click Timeline Skip WITHOUT selecting any row in the list
+        enc.handle("Patient reports nausea.")
+        win.worker.publish()
+        app.processEvents()
+        win.timeline.setCurrentRow(-1)
+        assert win.timeline_defer_btn.isEnabled()
+        win.timeline_defer_btn.click()
+        win.worker.check_command()
+        app.processEvents()
+        nausea = next(e for e in enc.active()["events"] if e["label"] == "nausea")
+        assert nausea["verification"] == "deferred"
+
+        # Pause -> Resume -> Close encounter -> Confirm close -> Start new encounter via UI buttons
+        win.pause_encounter_btn.click()
+        win.worker.check_command()
+        app.processEvents()
+        assert enc.active()["status"] == "paused"
+        win.pause_encounter_btn.click()
+        win.worker.check_command()
+        app.processEvents()
+        assert enc.active()["status"] == "active"
+        win.close_encounter_btn.click()
+        win.worker.check_command()
+        app.processEvents()
+        assert enc.active()["close_requested"]
+        win.close_encounter_btn.click()
+        win.worker.check_command()
+        app.processEvents()
+        assert enc.current()["status"] == "closed"
+        assert win.start_encounter_btn.isEnabled()
+        win.start_encounter_btn.click()
+        win.worker.check_command()
+        app.processEvents()
+        assert enc.active() is not None and enc.active()["status"] == "active"
+    finally:
+        win.close()

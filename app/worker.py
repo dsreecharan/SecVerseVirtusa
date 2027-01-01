@@ -12,7 +12,7 @@ import sqlite3
 import sounddevice as sd
 from PySide6.QtCore import QThread, Signal
 
-from app.audio.capture import Capture, Frame, Segmenter, Utterance, is_headphone_output
+from app.audio.capture import CHUNK, Capture, Frame, Segmenter, Utterance, is_headphone_output
 from app.audio.models import RATE, extract_wake_command, uses_native_wake_model
 from app.audio.processing import MicrophoneProcessing
 from app.diagnostics import machine
@@ -91,10 +91,10 @@ class Worker(QThread):
             self.segmenter = Segmenter(
                 self.service.vad,
                 self.settings.silence_seconds,
-                onset_frames=3,
-                start_threshold=0.58,
-                sustain_threshold=0.45,
-                min_voiced_frames=5,
+                onset_frames=2,
+                start_threshold=0.56,
+                sustain_threshold=0.42,
+                min_voiced_frames=3,
                 min_rms=60.0,
                 adaptive_snr=1.35,
                 max_seconds=30.0,
@@ -155,10 +155,14 @@ class Worker(QThread):
         self.records.emit(self.service.store.records())
 
     def check_command(self) -> None:
-        try:
-            operation, value = self.commands.get_nowait()
-        except Empty:
-            return
+        while True:
+            try:
+                operation, value = self.commands.get_nowait()
+            except Empty:
+                return
+            self._handle_command(operation, value)
+
+    def _handle_command(self, operation: str, value) -> None:
         try:
             if operation == "microphone":
                 self.settings = replace(self.settings, microphone=value)
@@ -400,6 +404,8 @@ class Worker(QThread):
             self.input_loss("microphone buffer overflow")
             return
         for _ in range(4):
+            if not self.commands.empty():
+                return
             frame = self.capture.next(0.04)
             if frame is None:
                 return
@@ -590,7 +596,7 @@ class Worker(QThread):
         barge_frames: list[Frame] = []
         barge_triggered = False
         headphone_mode = is_headphone_output(self.settings.speaker) if barge_in else False
-        barge_tail: deque[Frame] = deque(maxlen=4)
+        barge_tail: deque[Frame] = deque(maxlen=8)
         barge_hits = 0
         echo_floor = 0.0
         playback_began = monotonic()
@@ -599,6 +605,9 @@ class Worker(QThread):
 
         def monitor_barge_in() -> None:
             nonlocal barge_hits, echo_floor, barge_triggered
+            if not self.commands.empty():
+                self.playback_cancel.set()
+                return
             if not barge_in or self.capture is None or barge_triggered:
                 return
             vad = self.service.vad
@@ -615,14 +624,14 @@ class Worker(QThread):
                     frame = self.microphone_processing.process(frame)
                 barge_tail.append(frame)
                 rms = float(np.sqrt(np.mean(frame.pcm.astype(np.float32) ** 2)))
-                if not headphone_mode and elapsed < 0.24:
+                if not headphone_mode and elapsed < 0.16:
                     echo_floor = max(echo_floor, rms * 0.85)
                     continue
                 vad_peak = max((vad.score(frame.pcm[i:i + size])
                                 for i in range(0, len(frame.pcm) - size + 1, size)), default=0.0)
-                req_vad = 0.65 if headphone_mode else 0.78
-                req_rms = 110.0 if headphone_mode else max(420.0, echo_floor * 1.45)
-                req_hits = 3 if headphone_mode else 5
+                req_vad = 0.58 if headphone_mode else 0.70
+                req_rms = 85.0 if headphone_mode else max(280.0, echo_floor * 1.25)
+                req_hits = 2 if headphone_mode else 3
                 if vad_peak >= req_vad and rms >= req_rms:
                     barge_hits += 1
                     if barge_hits >= req_hits:
@@ -636,14 +645,21 @@ class Worker(QThread):
         try:
             played = self.service.piper.play_interruptible(
                 text, self.playback_cancel, device=self.settings.speaker,
-                on_level=self.output_level.emit, on_tick=monitor_barge_in if barge_in else None,
+                on_level=self.output_level.emit, on_tick=monitor_barge_in,
             )
             if played.output_tick is not None and speech_end is not None:
                 self.playback_timing.emit((played.output_tick - speech_end) * 1000)
-            if not barge_triggered:
+            if not barge_triggered and not self.commands.empty():
+                pass
+            elif not barge_triggered:
                 self.stop.wait(0.08)
-            if review_target and played.completed:
-                self.service.encounters.mark_readback_delivered(review_target)
+            if review_target:
+                if played.completed:
+                    self.service.encounters.mark_readback_delivered(review_target)
+                elif barge_triggered and played.output_tick is not None and barge_frames:
+                    self.service.encounters.mark_readback_delivered(
+                        review_target, delivered_at=barge_frames[0].received_at
+                    )
         except (sd.PortAudioError, RuntimeError, ValueError, OSError) as error:
             self.problem.emit(f"Speaker playback: {error}")
         finally:
@@ -657,6 +673,8 @@ class Worker(QThread):
             self._active_voice_session = True
             self.arm(reset=True)
             self.wake_detected.emit()
+            pad_stamp = barge_frames[0].received_at if barge_frames else ""
+            self.segmenter.feed(Frame(np.zeros(CHUNK * 2, dtype=np.int16), pad_stamp))
             for bf in barge_frames:
                 self.segmenter.feed(bf)
             return
