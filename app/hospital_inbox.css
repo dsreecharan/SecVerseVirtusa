@@ -108,6 +108,17 @@ tbody tr.selected { background: #1d3c47; }
 .note-row { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
 #hosp-capacity-bar { margin-bottom: 14px; align-items: center; }
 #hosp-capacity-bar label { margin: 0 0 0 6px; }
+.bed-input { min-width: 5rem; width: 5.5rem; }
+.mt-6 { margin-top: 6px; }
+.mt-8 { margin-top: 8px; }
+.mt-10 { margin-top: 10px; }
+.mb-10 { margin-bottom: 10px; }
+.full-width { width: 100%; }
+.note-input { flex: 1 1 180px; }
+.check-opt { margin: 0; }
+.check-opt input[type="checkbox"] { min-width: auto; }
+#op-sla-bar { margin: -6px 0 12px 2px; }
+#op-intake-card { margin-top: 0; margin-bottom: 14px; }
 #status { min-height: 1.5em; margin-top: 14px; color: var(--amber); font-weight: 600; }
 @media (max-width: 980px) {
   .operator-grid { grid-template-columns: 1fr; }

@@ -1009,6 +1009,8 @@ def test_webapp_hidden_css_and_gmaps_ambulance_simulation(tmp_path):
 
     css_text = (Path(__file__).resolve().parents[1] / "app" / "hospital_inbox.css").read_text(encoding="utf-8")
     assert "[hidden] { display: none !important; }" in css_text
+    html_text = (Path(__file__).resolve().parents[1] / "app" / "hospital_inbox.html").read_text(encoding="utf-8")
+    assert "style=" not in html_text
 
     app = QApplication.instance() or QApplication([])
     assert app
