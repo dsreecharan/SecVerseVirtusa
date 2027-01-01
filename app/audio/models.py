@@ -21,8 +21,9 @@ from app.settings import Settings, offline_environment
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 CLINICAL_HOTWORDS = (
-    "SecVerse, Hey SecVerse, correct the entry, correct that entry, correct previous entry, "
-    "skip this clarification, confirm all, close encounter, confirm close, "
+    "SecVerse, Hey SecVerse, start a new encounter, start a patient record, "
+    "check vitals, connect vitals, confirm all, finish encounter, close encounter, confirm close, "
+    "correct the entry, correct that entry, correct previous entry, skip this clarification, "
     "tourniquet, splint, intubation, Dolo 500, Dolo 650, Crocin, Emeset, Sorbitrate, Asthalin, "
     "Lasix, Monocef, Augmentin, Venflon, SpO2, GRBS, Adrenaline, Lignocaine, Epinephrine, Penicillin"
 )
@@ -31,7 +32,9 @@ CLINICAL_PROMPT = (
     "Dolo, Crocin, Emeset, Sorbitrate, Asthalin, Lasix, Monocef, Augmentin, epinephrine, atropine, penicillin."
 )
 _HALLUCINATION_RE = re.compile(
-    r"^(?:thanks?(?:\s+you)?\s+for\s+watching[.!]*|thank\s+you[.!]*|subscribe[.!]*|subtitles?\s+by.*|bye[.!]*|[.\s,!?\-]+)$",
+    r"^(?:thanks?(?:\s+you)?(?:\s+very\s+much|\s+for\s+watching|\s+so\s+much)?[.!]*|"
+    r"subscribe[.!]*|bye(?:\s+bye)?[.!]*|"
+    r"(?:subtitles?|sous[\s-]*titr\w+|subt[íi]tulos?)\b.*|.*amara\.org.*|[.\s,!?\-]+)$",
     re.I,
 )
 SECVERSE_WAKE_PREFIX = re.compile(
@@ -171,6 +174,8 @@ class Whisper:
             self._load("cpu", "int8")
             segments = self._decode(samples)
         deduped = self._dedupe_text(" ".join(segment["text"] for segment in segments))
+        if _HALLUCINATION_RE.match(deduped):
+            deduped = ""
         return Transcript(deduped, segments,
                           round((time.perf_counter() - started) * 1000), f"{self.device} / {self.compute}")
 

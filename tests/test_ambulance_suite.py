@@ -610,3 +610,47 @@ def test_correct_entry_intents_med_swap_and_noise_fragment_rejection(tmp_path):
     utt = Utterance(np.full(RATE // 2, 500, dtype=np.int16), "2099-01-01T00:00:01+00:00", 1.0, False)
     w.process(utt, "microphone")
     assert routed == []
+
+
+def test_user_specified_voice_workflow_prompts_vitals_and_handover(tmp_path):
+    from app.clinical.language import normalize_ems_transcript
+
+    store = Store(tmp_path)
+    enc = Encounters(store, lambda _: [])
+
+    # 1. Start a patient record; repeating while open reads back prompt to finish first
+    assert "New synthetic" in enc.handle("Start a patient record.").text
+    again = enc.handle("Start a new encounter.")
+    assert "already open" in again.text.casefold()
+    assert "finish encounter" in again.text.casefold()
+
+    # 2. Recording a resolved entry uses crisp "ask_confirm" prompt and confirms with single "Confirm"
+    proc_reply = enc.handle("Tourniquet applied to left leg.")
+    assert proc_reply.operation == "ask_confirm"
+    assert proc_reply.text.endswith("Confirm or not?")
+    assert "Entry confirmed." in enc.handle("Confirm").text
+
+    # 3. Saying "chek vitas" or "connect vitals" automatically connects the vitals simulator
+    assert enc.active()["simulator_connected"] is False
+    v_reply = enc.handle(normalize_ems_transcript("chek vitas"))
+    assert v_reply.operation == "connect"
+    assert enc.active()["simulator_connected"] is True
+
+    # 4. Multiple pending entries (medications/dosage/procedures) confirmed at once via "Confirm all"
+    enc.handle("Epinephrine 1 mg pushed intravenously.")
+    enc.handle("Patient reports severe chest pain.")
+    batch = enc.handle("Confirm all")
+    assert "Confirmed 2 entries." in batch.text
+
+    # 5. Finish encounter -> readback question -> Confirm close -> generated handover reflects confirmed entries
+    close_prompt = enc.handle("Finish encounter.")
+    assert "confirm close" in close_prompt.text.casefold()
+    closed_reply = enc.handle("Confirm close.")
+    assert closed_reply.operation == "closed"
+
+    export = generate(store, enc.last_id, tmp_path / "exports")
+    assert (export.folder / "handover.pdf").is_file()
+    fhir = json.loads((export.folder / "fhir-lite.json").read_text(encoding="utf-8"))
+    med_texts = json.dumps(fhir).casefold()
+    assert "epinephrine" in med_texts
+    assert "tourniquet" in med_texts

@@ -19,6 +19,7 @@ from app.diagnostics import machine
 from app.encounters import ReviewTarget
 from app.settings import Settings, execution_mode_asr_device
 from app.simulator import measurements
+from app.storage import utc_now
 from app.voice import VoiceService
 
 
@@ -26,6 +27,7 @@ _CLINICAL_OR_COMMAND_HINT = (
     "confirm", "skip", "cancel", "reject", "defer", "correct", "fix", "replace",
     "change", "edit", "modify", "update", "entry", "entries", "previous", "latest",
     "medication", "medicine", "reading", "measurement", "left", "right", "bilateral",
+    "vitals", "vital", "monitor", "simulator", "check", "connect",
     "read", "close", "finish", "end", "open", "start", "new", "pause", "resume",
     "export", "report", "print", "summary", "standby", "blood", "pressure", "heart",
     "pulse", "spo2", "oxygen", "saturation", "respiratory", "temp", "temperature",
@@ -306,8 +308,6 @@ class Worker(QThread):
                     self.capture.resume_buffering()
                 self.speak(value)
             elif operation == "sample" and self.demonstration:
-                from app.storage import utc_now
-
                 self.process(Utterance(self.service.piper.sample(value), utc_now()), "synthetic_audio")
             elif operation == "manual_text":
                 self._run_manual_text(str(value or ""))
@@ -634,7 +634,16 @@ class Worker(QThread):
                 return
             self.transcript.emit(evidence)
             self.publish()
-            if reply.operation == "voice_standby":
+            tts_text = None
+            if reply.operation == "connect":
+                self.measure_at = 0.0
+                self.simulate()
+                reply_text = reply.text
+            elif reply.operation == "ask_confirm":
+                reply_text = reply.text
+                tts_text = ("Entry confirmed. Confirm next or say confirm all?"
+                            if "Confirm next" in reply_text else "Confirm or not?")
+            elif reply.operation == "voice_standby":
                 self._active_voice_session = False
                 self._voice_standby_pending = True
                 extend_listening = False
@@ -652,7 +661,7 @@ class Worker(QThread):
                 reply_text = f"{reply.text} Handover report generated. {export.status.replace('/', ', ')}."
             else:
                 reply_text = reply.text
-            self.speak(reply_text, play=source == "microphone", review_target=reply.review_target)
+            self.speak(reply_text, play=source == "microphone", review_target=reply.review_target, tts_text=tts_text)
             if source == "microphone":
                 self.pending_speech_end = utterance.speech_end_tick
         except Exception as error:
@@ -675,11 +684,13 @@ class Worker(QThread):
             elif not self.listen:
                 self.state.emit("Microphone off")
 
-    def speak(self, text: str, play: bool = True, review_target: ReviewTarget | None = None) -> None:
+    def speak(self, text: str, play: bool = True, review_target: ReviewTarget | None = None,
+              tts_text: str | None = None) -> None:
         self.response.emit(text)
-        if text and play:
+        spoken = tts_text if tts_text is not None else text
+        if spoken and play:
             self.coalesced_voice = self.coalesced_voice or bool(self.pending_voice)
-            self.pending_voice = text
+            self.pending_voice = spoken
             self.pending_review = review_target
 
     def play_when_idle(self) -> None:
@@ -757,6 +768,7 @@ class Worker(QThread):
                 else:
                     barge_hits = max(0, barge_hits - 1)
 
+        playback_started_at = utc_now()
         try:
             played = self.service.piper.play_interruptible(
                 text, self.playback_cancel, device=self.settings.speaker,
@@ -770,13 +782,19 @@ class Worker(QThread):
                 self.stop.wait(0.08)
             if review_target:
                 if played.completed:
-                    self.service.encounters.mark_readback_delivered(review_target)
+                    self.service.encounters.mark_readback_delivered(
+                        review_target, delivered_at=playback_started_at
+                    )
                 elif barge_triggered and played.output_tick is not None and barge_frames:
                     self.service.encounters.mark_readback_delivered(
                         review_target, delivered_at=barge_frames[0].received_at
                     )
         except (sd.PortAudioError, RuntimeError, ValueError, OSError) as error:
             self.problem.emit(f"Speaker playback: {error}")
+            if review_target:
+                self.service.encounters.mark_readback_delivered(
+                    review_target, delivered_at=playback_started_at
+                )
         finally:
             self.output_level.emit(0)
             if self.capture:

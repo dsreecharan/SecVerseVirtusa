@@ -26,7 +26,10 @@ CLINICAL_CLOCK_FIELDS = ("clinical_time", "time_source", "time_expression", "cli
                          "relative_minutes", "related_event_id")
 ALIASES = {
     "start": {"start a new encounter", "start new encounter", "start encounter", "start patient documentation",
-              "begin encounter", "begin patient documentation", "start a patient record", "begin documentation",
+              "begin encounter", "begin patient documentation", "start a patient record", "start patient record",
+              "start the patient record", "start a patient's record", "start new patient record",
+              "start a fresh patient record", "open a patient record", "open patient record",
+              "open a patient's record", "new patient record", "begin documentation",
               "open a fresh patient chart", "open fresh patient chart", "open a new patient chart",
               "open new patient chart", "open a patient chart", "open patient chart", "open a fresh chart",
               "open fresh chart", "open new chart", "open chart", "open the chart", "new encounter", "new patient chart",
@@ -83,7 +86,7 @@ ALIASES = {
     "close": {"close encounter", "close the encounter", "close this encounter", "closed encounter",
               "close and counter", "close counter", "close an encounter",
               "end encounter", "end the encounter", "end this encounter",
-              "finish encounter", "finish the encounter", "finish this encounter",
+              "finish encounter", "finish the encounter", "finish this encounter", "finished encounter",
               "close patient chart", "close the chart", "close the patient chart"},
     "close_confirm": {"confirm close", "confirm closed", "confirmed close",
                       "confirm encounter closure", "confirm close encounter", "close confirm"},
@@ -94,9 +97,14 @@ ALIASES = {
               "print handover", "print the handover", "print handover report", "print clinical handover",
               "print summary"},
     "connect": {"connect simulator", "connect the simulator", "connect simulated monitor", "start simulated monitor",
-                "turn on the simulated monitor", "enable the simulator"},
+                "turn on the simulated monitor", "enable the simulator",
+                "check vitals", "check the vitals", "check vital signs", "connect vitals", "connect the vitals",
+                "connect vital signs", "connect monitor", "connect the monitor", "start vitals",
+                "monitor vitals", "start monitor", "enable monitor", "enable vitals"},
     "disconnect": {"disconnect simulator", "disconnect the simulator", "disconnect simulated monitor", "stop simulated monitor",
-                   "turn off the simulated monitor", "disable the simulator"},
+                   "turn off the simulated monitor", "disable the simulator",
+                   "disconnect vitals", "disconnect the vitals", "disconnect monitor", "disconnect the monitor",
+                   "stop vitals", "stop monitor", "disable monitor", "turn off monitor"},
 }
 SLOT_LABELS = (
     "record patient assessment", "record medication", "record a medication", "record a procedure", "record procedure",
@@ -338,7 +346,9 @@ class Encounters:
 
     def start(self, source: dict | None = None) -> Reply:
         if self.active_id:
-            return Reply("An encounter is already open.")
+            if (active := self.active()) and active.get("close_requested"):
+                return Reply("An encounter is awaiting closure. Say confirm close to finish it first, or cancel close to keep documenting.")
+            return Reply("An encounter is already open. Finish it first by saying finish encounter, then confirm close.")
         identifier = str(uuid4())
         captured_at = audio_capture_time(source)
         self.store.save({
@@ -454,7 +464,9 @@ class Encounters:
             return Reply("Documentation paused." if intent == "pause" else "Documentation resumed.")
         current["simulator_connected"] = intent == "connect"
         self.store.save(current, f"simulator_{'connected' if intent == 'connect' else 'disconnected'}", {})
-        return Reply("Synthetic monitor connected." if intent == "connect" else "Synthetic monitor disconnected.")
+        if intent == "connect":
+            return Reply("Vitals monitor connected. Streaming live vitals.", "connect")
+        return Reply("Vitals monitor disconnected.", "disconnect")
 
     @staticmethod
     def add_utterance(current: dict, text: str, source: dict | None) -> str:
@@ -490,14 +502,18 @@ class Encounters:
             if clinical_time := narration_clinical_time(entry, captured_at):
                 entry.update(clinical_time=clinical_time, time_source="narration")
         current["events"].extend(entries)
-        current["focus"] = entries[0]["id"] if len(entries) == 1 else None
+        all_resolved = all(not item["unresolved"] for item in entries)
+        current["focus"] = entries[0]["id"] if len(entries) == 1 else (entries[-1]["id"] if all_resolved else None)
         self.store.save(current, "entries_recorded", {"utterance_id": source_id, "entries": entries})
         if len(entries) == 1:
             entry = entries[0]
             if entry["kind"] == "medication" and entry["unresolved"]:
                 return Reply(self.medication_prompt(entry), review_target=self.target(entry))
-            return Reply(describe(entry) + " Say confirm or correct the entry.", review_target=self.target(entry))
-        return Reply(f"{len(entries)} draft entries captured. Say read back pending entries to review them.")
+            return Reply(describe(entry) + " Confirm or not?", "ask_confirm", review_target=self.target(entry))
+        if all_resolved:
+            return Reply(f"{len(entries)} entries noted. Confirm or say confirm all?",
+                         "ask_confirm", review_target=self.target(entries[-1]))
+        return Reply(f"{len(entries)} draft entries captured. Say read back pending entries or confirm all.")
 
     @staticmethod
     def manual_lineage(current: dict, entry_id: str) -> tuple[dict, list[dict]]:
@@ -736,8 +752,8 @@ class Encounters:
         self.store.save(current, f"entry_{selected['verification']}", {"entry": selected})
         label = selected["verification"].capitalize()
         if remaining:
-            return Reply(f"Entry {label.lower()}. {describe(remaining[0])}",
-                         review_target=self.target(remaining[0]))
+            return Reply(f"Entry {label.lower()}. Confirm next entry or say confirm all.",
+                         "ask_confirm", review_target=self.target(remaining[0]))
         return Reply(f"Entry {label.lower()}.")
 
     @staticmethod

@@ -156,6 +156,22 @@ def normalize_ems_transcript(text: str) -> str:
             ),
             "correct the entry",
         ),
+        (
+            re.compile(
+                r"\b(?:check|chek|shek|chuck|take|show|open)\s+(?:the\s+)?(?:vitals?|vita?s?|vital\s+signs?)\b",
+                re.IGNORECASE,
+            ),
+            "check vitals",
+        ),
+        (
+            re.compile(
+                r"\b(?:connect|collect|connet)\s+(?:the\s+)?(?:vitals?|vita?s?|vital\s+signs?)(?:\s+(?:monitor|simulator))?\b|\b(?:connect|collect|connet)\s+(?:the\s+)?(?:monitor|simulator)\b",
+                re.IGNORECASE,
+            ),
+            "connect vitals",
+        ),
+        (re.compile(r"\b(?:cornfirm|confirn|conferm|confirms)\b", re.IGNORECASE), "confirm"),
+        (re.compile(r"\b(?:confirm|confirmed)\s+(?:closed?|closure|clothes|glows|clause)\b", re.IGNORECASE), "confirm close"),
         # Indian brand & rural English ASR phonetic slips (e.g. "Dolo 500" heard as "dollar 500")
         (re.compile(r"\b(?:givindro|given\s+d[oa]ll[oa]r?|given\s+do\s+low|give\s+dolo)\b", re.IGNORECASE), "given Dolo"),
         (re.compile(
