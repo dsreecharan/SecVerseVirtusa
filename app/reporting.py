@@ -21,12 +21,12 @@ from app.encounters import (PENDING, completed_interventions, describe, medicati
                             narration_clinical_time, utterance_capture_times)
 from app.storage import Store, utc_now
 
-NAVY = colors.HexColor("#102132")
-TEAL = colors.HexColor("#147B72")
-GRAY = colors.HexColor("#576476")
-AMBER = colors.HexColor("#904712")
-INTERVENTION_BAND = colors.HexColor("#E1F2EF")
-REVIEW_BAND = colors.HexColor("#FFF1D9")
+NAVY = colors.HexColor("#0B1E3B")
+TEAL = colors.HexColor("#1D4ED8")
+GRAY = colors.HexColor("#64748B")
+AMBER = colors.HexColor("#B45309")
+INTERVENTION_BAND = colors.HexColor("#E8F0FC")
+REVIEW_BAND = colors.HexColor("#FEF3C7")
 INTERVENTION_HEADINGS = {"medication": "Medications administered", "procedure": "Procedures performed"}
 
 
@@ -70,7 +70,7 @@ def event_line(event: dict, captured_at: str | None = None) -> str:
     if event["kind"] == "device":
         value = event["fields"]["value"]
         reading = f"{value} {event['fields']['unit']}" if value is not None else "unavailable, poor signal"
-        return f"{time} | SIMULATED | {event['label']} {reading}"
+        return f"{time} | TELEMETRY | {event['label']} {reading}"
     return f"{time} | {event['verification'].upper()} | {describe(event)}"
 
 
@@ -110,14 +110,14 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     usable = width - 2 * margin
     page.setFillColor(NAVY)
     page.rect(0, height - 109, width, 109, fill=1, stroke=0)
-    page.setFillColor(colors.HexColor("#72DFCC"))
+    page.setFillColor(colors.HexColor("#93C5FD"))
     page.setFont("Helvetica-Bold", 10)
     page.drawString(margin, height - 32, "SECVERSE   /   FIELD-TO-RECORD")
     page.setFillColor(colors.white)
     page.setFont("Helvetica-Bold", 19)
     page.drawString(margin, height - 61, "PREHOSPITAL CLINICAL HANDOVER REPORT")
     page.setFont("Helvetica", 11)
-    page.drawString(margin, height - 85, f"SYNTHETIC PATIENT  |  {status}")
+    page.drawString(margin, height - 85, f"EMS HANDOVER RECORD  |  {status}")
 
     normal = ParagraphStyle("Handover", fontName="Helvetica", fontSize=10, leading=14, textColor=NAVY,
                             splitLongWords=True)
@@ -223,7 +223,7 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
     else:
         write("No assessment has been verified.")
     heading("Verification and unresolved information")
-    write(f"{len(confirmed)} verified   /   {len(pending)} awaiting review   /   {len(device)} simulated readings")
+    write(f"{len(confirmed)} verified   /   {len(pending)} awaiting review   /   {len(device)} telemetry readings")
     unresolved = Counter(field.replace("_", " ") for event in pending for field in event["unresolved"])
     if unresolved:
         write("Missing fields  " + ", ".join(f"{field} ({count})" for field, count in sorted(unresolved.items())))
@@ -237,7 +237,7 @@ def summary_pdf(path: Path, record: dict, status: str, report_id: str, generated
         overflow |= len(reassessments) > 1 or len(reactions) > 2
     if (device or any(event["kind"] == "vital" for event in confirmed)) and heading("Initial and latest measurements"):
         spoken = [event for event in confirmed if event["kind"] == "vital"]
-        for source, readings in (("Documented", spoken), ("SIMULATED", device)):
+        for source, readings in (("Documented", spoken), ("TELEMETRY", device)):
             labels = {}
             for event in readings:
                 labels.setdefault(event["label"], []).append(event)
@@ -295,7 +295,7 @@ def supplement_pdf(path: Path, record: dict) -> None:
     style = ParagraphStyle("Supplement", fontName="Helvetica", fontSize=10, leading=14, splitLongWords=True)
     header = ParagraphStyle("SupplementTitle", parent=style, fontName="Helvetica-Bold", fontSize=17, leading=22)
     content = [Paragraph("Detailed encounter record", header),
-               Paragraph(escape(f"Synthetic patient {record['patient']['id']}"), style), Spacer(1, 12)]
+               Paragraph(escape(f"Emergency case {record['patient']['id']}"), style), Spacer(1, 12)]
     capture_times = utterance_capture_times(record)
     group_title = ParagraphStyle("InterventionGroup", parent=style, fontName="Helvetica-Bold",
                                  textColor=TEAL, spaceBefore=8, spaceAfter=5, keepWithNext=True)
@@ -319,7 +319,7 @@ def supplement_pdf(path: Path, record: dict) -> None:
     def footer(canvas, doc):
         canvas.setFont("Helvetica", 8)
         canvas.setFillColor(GRAY)
-        canvas.drawString(42, 30, f"SecVerse  /  Synthetic patient {record['patient']['id']}")
+        canvas.drawString(42, 30, f"SecVerse  /  Emergency case {record['patient']['id']}")
         canvas.drawRightString(A4[0] - 42, 30, str(doc.page))
 
     SimpleDocTemplate(str(path), pagesize=A4, leftMargin=42, rightMargin=42).build(

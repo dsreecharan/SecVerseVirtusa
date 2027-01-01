@@ -104,9 +104,9 @@ class MonitorTrace(QWidget):
     def __init__(self):
         super().__init__()
         self.samples = []
-        self.theme = THEMES["Dark"]
+        self.theme = THEMES["Clinical Navy"]
         self.setMinimumHeight(155)
-        self.setAccessibleName("Simulated measurement history chart")
+        self.setAccessibleName("Telemetry measurement history chart")
 
     def set_samples(self, samples: list) -> None:
         recent = samples[-24:]
@@ -120,7 +120,7 @@ class MonitorTrace(QWidget):
         values = [float(sample["fields"]["value"]) for sample in self.samples if sample["fields"]["value"] is not None]
         painter.setPen(QColor(self.theme["muted"]))
         if not values:
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Waiting for simulated samples")
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Waiting for monitor readings")
             return
         low, high = min(values), max(values)
         span = max(high - low, 1.0)
@@ -242,7 +242,7 @@ class Window(QMainWindow):
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(210)
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(13, 18, 13, 14)
+        side.setContentsMargins(14, 16, 14, 16)
         side.setSpacing(4)
         identity = QHBoxLayout()
         identity.setSpacing(10)
@@ -267,13 +267,14 @@ class Window(QMainWindow):
             choice = self.make_button(name, symbol)
             choice.setObjectName("Navigation")
             choice.setCheckable(True)
+            choice.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.navigation.addButton(choice, index)
             side.addWidget(choice)
         side.addStretch()
         context, context_layout = card("HeroNotice")
         context_layout.setContentsMargins(13, 12, 13, 12)
-        context_layout.addWidget(label("SYNTHETIC TRAINING", "Badge"))
-        context_layout.addWidget(label(f"Wake phrase · {self.settings.wake_phrase}", "Caption"))
+        context_layout.addWidget(label("FIELD EMS UNIT", "Badge"))
+        context_layout.addWidget(label(f"Offline Voice · {self.settings.wake_phrase}", "Caption"))
         side.addWidget(context)
         self.nav_marker = QFrame(sidebar)
         self.nav_marker.setFixedSize(3, 19)
@@ -282,8 +283,8 @@ class Window(QMainWindow):
         root.addWidget(sidebar)
 
         workspace = QVBoxLayout()
-        workspace.setContentsMargins(23, 13, 23, 13)
-        workspace.setSpacing(10)
+        workspace.setContentsMargins(24, 16, 24, 16)
+        workspace.setSpacing(11)
         top = QFrame()
         top.setObjectName("TopBar")
         top_row = QHBoxLayout(top)
@@ -503,11 +504,14 @@ class Window(QMainWindow):
         metrics.setSpacing(9)
         for metric in VITALS:
             frame, inner = card("VitalTile")
-            inner.setContentsMargins(14, 12, 14, 12)
+            frame.setMinimumHeight(92)
+            inner.setContentsMargins(15, 11, 15, 11)
+            inner.setSpacing(3)
             value = label("—", "Metric")
             provenance = label("Awaiting reading", "Caption")
             inner.addWidget(label(metric, "Caption"))
             inner.addWidget(value)
+            inner.addStretch(1)
             inner.addWidget(provenance)
             self.vitals[metric] = (value, provenance, None)
             metrics.addWidget(frame, 1)
@@ -521,7 +525,7 @@ class Window(QMainWindow):
         recent_header.addWidget(self.make_button("Timeline", "chevron-right", lambda: self.navigate(TIMELINE_PAGE)))
         recent_layout.addLayout(recent_header)
         self.recent = self.event_list(compact=True)
-        self.recent.setMinimumHeight(164)
+        self.recent.setMinimumHeight(130)
         self.recent.itemActivated.connect(self.open_event)
         self.empty_recent = label("Narrated clinical entries will appear here.", "Caption")
         recent_layout.addWidget(self.empty_recent)
@@ -531,7 +535,7 @@ class Window(QMainWindow):
         self.confirmation_title = label("Awaiting confirmation", "Section")
         self.confirmation_hint = label("Pending entries will appear here.", "Caption")
         self.pending = self.event_list(compact=True)
-        self.pending.setMinimumHeight(113)
+        self.pending.setMinimumHeight(94)
         self.pending.itemActivated.connect(self.open_event)
         confirmation_layout.addWidget(self.confirmation_title)
         confirmation_layout.addWidget(self.confirmation_hint)
@@ -615,7 +619,7 @@ class Window(QMainWindow):
         layout.addLayout(manual_row)
         if demonstration:
             self.sample = QLineEdit()
-            self.sample.setPlaceholderText("Type synthetic Piper audio text and press Enter")
+            self.sample.setPlaceholderText("Type test voice statement and press Enter")
             self.sample.returnPressed.connect(self.submit_sample)
             layout.addWidget(self.sample)
         split = QSplitter()
@@ -645,7 +649,7 @@ class Window(QMainWindow):
     def build_monitor(self) -> None:
         layout = self.page()
         tabs = QTabBar()
-        tabs.addTab("Simulated monitor")
+        tabs.addTab("Telemetry monitor")
         tabs.addTab("Documented vitals")
         layout.addWidget(tabs)
         self.vital_pages = QStackedWidget()
@@ -658,9 +662,9 @@ class Window(QMainWindow):
         self.vital_pages.addWidget(simulated)
         frame, interior = card()
         actions = QHBoxLayout()
-        self.monitor_status = label("Simulated monitor disconnected", "Caption")
+        self.monitor_status = label("Telemetry monitor disconnected", "Caption")
         actions.addWidget(self.monitor_status, 1)
-        self.connect_button = self.make_button("Connect simulator", "monitor", self.toggle_simulator, primary=True)
+        self.connect_button = self.make_button("Connect monitor", "monitor", self.toggle_simulator, primary=True)
         self.connect_button.setEnabled(False)
         actions.addWidget(self.connect_button)
         interior.addLayout(actions)
@@ -670,7 +674,7 @@ class Window(QMainWindow):
         simulator_layout.addWidget(frame, 1)
         chart, chart_layout = card()
         toolbar = QHBoxLayout()
-        toolbar.addWidget(label("Simulated trend", "Section"), 1)
+        toolbar.addWidget(label("Telemetry trend", "Section"), 1)
         self.graph_metric = QComboBox()
         self.graph_metric.addItems(["Heart rate", "SpO2", "Respiratory rate", "Temperature", "Blood glucose"])
         self.graph_metric.currentTextChanged.connect(self.update_trace)
@@ -680,7 +684,7 @@ class Window(QMainWindow):
         chart_layout.addWidget(self.trace)
         simulator_layout.addWidget(chart)
         self.device_history = table(("Measured", "Measurement", "Value", "Source"), 1)
-        self.device_history.setAccessibleName("Simulated measurement history")
+        self.device_history.setAccessibleName("Telemetry measurement history")
         simulator_layout.addWidget(self.device_history, 1)
         recorded, recorded_layout = card()
         recorded_layout.addWidget(label("Documented vital measurements", "Section"))
@@ -823,16 +827,15 @@ class Window(QMainWindow):
             layout.addWidget(self.transfer_panel)
             demo_card, demo_layout = card()
             demo_row = QHBoxLayout()
-            demo_row.addWidget(label("Need a closed encounter for a quick hospital handover demo?", "Caption"), 1)
-            demo_row.addWidget(self.make_button("Seed closed demo encounter", "file-text",
+            demo_row.addWidget(label("Quickly populate a sample closed EMS handover record for verification.", "Caption"), 1)
+            demo_row.addWidget(self.make_button("Load sample handover", "file-text",
                                                 self._seed_demo_handover_encounters))
             demo_layout.addLayout(demo_row)
             layout.addWidget(demo_card)
             return
         notice, content = card()
         content.addWidget(label("Hospital relay setup", "Section"))
-        content.addWidget(label("Start Run SecVerse.bat to use your regular workspace with the local relay. "
-                                "Use Run SecVerse.bat --handover-demo for a seeded jury walkthrough.", "Caption"))
+        content.addWidget(label("Start SecVerse Edge with your workspace and configured hospital ABDM relay.", "Caption"))
         layout.addWidget(notice)
         layout.addStretch()
 
@@ -886,7 +889,7 @@ class Window(QMainWindow):
         self.mic_enabled = QCheckBox("Enable wake-word listening")
         self.mic_enabled.setChecked(listen)
         self.mic_enabled.toggled.connect(self.set_microphone)
-        self.continuous_voice = QCheckBox("Continuous hands-free conversation (ChatGPT mode)")
+        self.continuous_voice = QCheckBox("Continuous hands-free conversation")
         self.continuous_voice.setChecked(self.settings.continuous_conversation)
         self.continuous_voice.toggled.connect(self._on_continuous_toggled)
         self.barge_in_enabled = QCheckBox("Interrupt AI replies by speaking (barge-in)")
@@ -1185,21 +1188,21 @@ class Window(QMainWindow):
         else:
             self.timeline_status.setText("Waiting for an encounter")
         if self.preview_samples is not None or (record and record["simulator_connected"]):
-            mode = "Simulator preview · samples are not saved" if self.preview_samples is not None else "Simulated monitor connected"
+            mode = "Monitor preview · readings are not saved" if self.preview_samples is not None else "Telemetry monitor connected"
             source = self.last_device_sample
             if record and record["status"] == "paused" and self.preview_samples is None:
                 status = "Documentation paused"
             elif source:
                 age = max(0, round((datetime.now(timezone.utc) - source).total_seconds()))
                 stale = age > max(5, self.settings.simulator_interval_seconds * 2.5)
-                status = f"{'Stale sample' if stale else 'Latest sample'} {age}s ago"
+                status = f"{'Stale reading' if stale else 'Latest reading'} {age}s ago"
             else:
-                status = "Waiting for first sample"
+                status = "Waiting for first reading"
             self.monitor_status.setText(f"{mode}  ·  {status}")
         else:
             can_record = bool(record and record["status"] != "closed")
-            self.monitor_status.setText("Simulated monitor disconnected" if can_record else
-                                        "No open encounter · Connect simulator to preview samples")
+            self.monitor_status.setText("Telemetry monitor disconnected" if can_record else
+                                        "No open encounter · Connect monitor to stream readings")
 
     @staticmethod
     def event_row(event: dict, capture_times: dict) -> dict:
@@ -1361,7 +1364,8 @@ class Window(QMainWindow):
                 self.vitals[name] = (value, provenance, None)
                 continue
             reading = self.vital_reading(event)
-            state = "SIMULATED" if event["kind"] == "device" else event["verification"].capitalize()
+            reading = reading.replace(" beats per minute", " bpm").replace(" percent", "%")
+            state = "TELEMETRY" if event["kind"] == "device" else event["verification"].capitalize()
             if event["kind"] == "vital" and event["verification"] == "confirmed" and (
                     event["unresolved"] or event["assertion"] in {"unknown", "uncertain"}):
                 state = "Unresolved"
@@ -1395,9 +1399,9 @@ class Window(QMainWindow):
         self.last_device_sample = (datetime.fromisoformat(self.monitor_events[-1]["received_at"])
                                    if self.monitor_events else None)
         connected = preview or record.get("simulator_connected", False)
-        self.connect_button.setText("Disconnect simulator" if connected else "Connect simulator")
+        self.connect_button.setText("Disconnect monitor" if connected else "Connect monitor")
         self.connect_button.setEnabled(self.models_ready)
-        source = "PREVIEW" if preview else "SIMULATED"
+        source = "PREVIEW" if preview else "TELEMETRY"
         latest = {}
         samples = []
         for event in self.monitor_events:

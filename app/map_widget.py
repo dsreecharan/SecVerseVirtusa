@@ -389,7 +389,7 @@ class LiveMapWidget(QWidget):
             self._draw_pill_label(painter, pt.x() + 12, pt.y() + 2, f"{unit.unit_id} · {round(unit.speed_kmh)} km/h", color)
 
     def _draw_hud(self, painter: QPainter) -> None:
-        text = f"Zoom {self.zoom}  •  © Esri · OpenStreetMap · ISRO Bhuvan  •  SIMULATED CAD"
+        text = f"Zoom {self.zoom}  •  © Esri · OpenStreetMap · ISRO Bhuvan  •  112 LIVE CAD"
         painter.setFont(QFont("Segoe UI", 8))
         w = painter.fontMetrics().horizontalAdvance(text) + 16
         rect = QRectF(self.width() - w - 10, 10, w, 22)

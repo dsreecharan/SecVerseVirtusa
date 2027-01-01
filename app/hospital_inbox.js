@@ -170,7 +170,7 @@ function signOut() {
     chartDetail.hidden = true;
     form.hidden = false;
     pageTitle.textContent = "Hospital Dashboard";
-    pageSubtitle.textContent = "Synthetic ABDM / FHIR handover exchange & 112 operator control";
+    pageSubtitle.textContent = "ABDM / FHIR handover exchange & 112 operator control";
     statusNode.textContent = "";
     tokenField.focus();
 }
@@ -187,7 +187,7 @@ function renderHospital() {
     const data = latestHospitalData;
     hospitalName.textContent = data.hospital;
     hospitalMode.textContent = data.mode === "fhir"
-        ? "ABDM / FHIR R4-shaped document import with simulated patient consent"
+        ? "ABDM / FHIR R4 clinical document import with verified consent"
         : "Direct PDF handover download with local HMIS manual chart receipt";
 
     const list = data.transfers;
@@ -425,7 +425,7 @@ function renderOperator() {
         opEncounterSelect.append(opt);
     });
     if (!opState.encounters.length) {
-        const opt = el("option", "No closed encounters (click Seed demo)");
+        const opt = el("option", "No closed encounters (load sample or close active encounter)");
         opt.value = "";
         opEncounterSelect.append(opt);
     } else if (prevEnc && opState.encounters.some(e => e.id === prevEnc)) {

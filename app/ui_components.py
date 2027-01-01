@@ -64,6 +64,8 @@ def stylesheet(theme: dict) -> str:
     QLabel#Status { background: $active; color: $accent; padding: 7px 13px; border-radius: 12px; font-weight: 600; font-size: 13px; }
     QLabel#Warning { color: $attention; font-weight: 600; }
     QPushButton, QComboBox, QLineEdit { background: $surface; border: 1px solid $border; border-radius: 13px; padding: 8px 14px; min-height: 20px; }
+    QComboBox { padding-right: 30px; }
+    QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 28px; border: none; background: transparent; }
     QPushButton { background: $raised; font-weight: 600; }
     QPushButton:hover, QComboBox:hover { background: $active; border-color: $accent; }
     QPushButton:pressed { background: $quiet; padding-top: 9px; padding-bottom: 7px; }
@@ -75,7 +77,7 @@ def stylesheet(theme: dict) -> str:
     QPushButton#Navigation { background: transparent; color: $muted; text-align: left; border-color: transparent; border-radius: 13px; font-weight: 600; padding: 10px 13px; }
     QPushButton#Navigation:hover { background: $active; color: $ink; }
     QPushButton#Navigation:checked { background: $action; color: $on_action; border-color: $action; }
-    QPushButton#Navigation:focus { border-color: $accent; }
+    QPushButton#Navigation:focus { outline: none; }
     QListWidget, QPlainTextEdit, QTableWidget { background: $surface; border: 1px solid $border; border-radius: 14px; padding: 6px; }
     QListWidget::item { padding: 9px 8px; border-radius: 9px; }
     QListWidget::item:selected { background: $active; color: $ink; }
@@ -153,7 +155,7 @@ class VoiceWave(QWidget):
         self.timer.setInterval(16)
         self.timer.timeout.connect(self.advance)
         self.reduced = False
-        self.setMinimumSize(180, 104)
+        self.setMinimumSize(180, 86)
         self.setAccessibleName("Microphone and speaker audio activity")
 
     def configure(self, theme: dict, reduced: bool) -> None:
@@ -225,7 +227,7 @@ class EventDelegate(QStyledItemDelegate):
         self.compact = compact
 
     def sizeHint(self, option, index) -> QSize:
-        return QSize(240, 69 if self.compact else 79)
+        return QSize(240, 64 if self.compact else 76)
 
     def paint(self, painter, option, index) -> None:
         row = index.data(Qt.ItemDataRole.UserRole)

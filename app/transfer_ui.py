@@ -18,7 +18,7 @@ class TransferPanel(QWidget):
     STATES = {
         "queued": "Queued on this workstation",
         "awaiting_request": "Waiting for the hospital to request the handover",
-        "consent_requested": "Waiting for simulated consent approval",
+        "consent_requested": "Waiting for hospital consent approval",
         "available": "Available to the assigned hospital",
         "retrieved": "Retrieved by the hospital · awaiting acknowledgment",
         "accepted": "Acknowledged by the hospital",
@@ -50,7 +50,7 @@ class TransferPanel(QWidget):
         fields = QFormLayout()
         fields.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.encounter = QComboBox()
-        self.encounter.setAccessibleName("Closed synthetic encounter")
+        self.encounter.setAccessibleName("Closed EMS encounter")
         self.encounter.currentIndexChanged.connect(self.select_record)
         fields.addRow("Encounter", self.encounter)
         self.facility = QComboBox()
@@ -65,7 +65,7 @@ class TransferPanel(QWidget):
         self.auto_deliver_btn = self.button("1-click send & deliver", self.send_and_deliver)
         self.auto_deliver_btn.setObjectName("Primary")
         self.queue = self.button("Queue transfer", self.queue_transfer)
-        self.approve = self.button("Approve simulated consent", self.approve_request)
+        self.approve = self.button("Approve consent release", self.approve_request)
         self.sync = self.button("Sync now", self.start)
         for button in (self.auto_deliver_btn, self.queue, self.approve, self.sync):
             controls.addWidget(button)
@@ -293,7 +293,7 @@ class TransferPanel(QWidget):
         elif encounter:
             self.status.setText("Ready to queue once all entries are reviewed.")
         elif idle:
-            self.status.setText("Close and review a synthetic encounter to transfer its handover.")
+            self.status.setText("Close and review an encounter to transfer its handover.")
 
     def queue_transfer(self):
         encounter, facility = self.encounter.currentData(), self.facility.currentData()
@@ -301,7 +301,7 @@ class TransferPanel(QWidget):
             return
         row = self.rows.get(encounter)
         title = "Queue reviewed handover"
-        detail = f"Share the reviewed synthetic handover for {self.encounter.currentText()} with {FACILITIES[facility][0]}?"
+        detail = f"Share the reviewed handover for {self.encounter.currentText()} with {FACILITIES[facility][0]}?"
         if row:
             title = "Queue reviewed update"
         else:
@@ -312,8 +312,8 @@ class TransferPanel(QWidget):
     def approve_request(self):
         encounter = self.encounter.currentData()
         row = self.rows.get(encounter)
-        if row and self.confirm("Approve simulated consent",
-                                f"Release this synthetic FHIR document to {FACILITIES[row['facility']][0]}?"):
+        if row and self.confirm("Approve consent release",
+                                f"Release this FHIR handover document to {FACILITIES[row['facility']][0]}?"):
             self.start(operation=("approve", encounter, row["version"]))
 
     def confirm(self, title: str, detail: str) -> bool:

@@ -272,7 +272,7 @@ class Encounters:
         identifier = str(uuid4())
         captured_at = audio_capture_time(source)
         self.store.save({
-            "id": identifier, "patient": {"id": "SIM-" + identifier[:8].upper(), "synthetic": True},
+            "id": identifier, "patient": {"id": "EMS-" + identifier[:8].upper(), "synthetic": True},
             "started_at": captured_at or utc_now(), "closed_at": None, "status": "active", "events": [], "utterances": [],
             "focus": None, "correction_target": None, "close_requested": False, "simulator_connected": False,
         }, "encounter_started", {"captured_at": captured_at} if captured_at else {})
