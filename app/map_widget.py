@@ -27,7 +27,7 @@ QPushButton#MapBtn {
 QPushButton#MapBtn:hover { background: rgba(37, 120, 109, 235); border-color: #75E0CD; }
 QPushButton#MapLayer {
     background: rgba(17, 27, 40, 220); color: #C8D8E6;
-    border: 1px solid #3B5269; border-radius: 6px; padding: 4px 10px; font-size: 12px;
+    border: 1px solid #3B5269; border-radius: 6px; padding: 4px 10px; font-size: 9pt;
 }
 QPushButton#MapLayer:checked {
     background: #1A73E8; color: white; border-color: #66A8FF; font-weight: 650;

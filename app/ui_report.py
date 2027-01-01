@@ -37,6 +37,7 @@ class DocumentJob(QRunnable):
         else:
             self.signals.finished.emit(self.request, result, "")
 
+
 def pdf_image(path: Path, scale: float = 1.35, index: int = 0) -> QImage:
     import pypdfium2 as pdfium
 
@@ -89,18 +90,20 @@ def paint_print_job(path: Path, printer: QPrinter) -> bool:
     return submitted and ended and printer.printerState() not in {QPrinter.PrinterState.Error, QPrinter.PrinterState.Aborted}
 
 
-def print_pdf(path: Path) -> str:
-    device = QPrinterInfo.defaultPrinter()
-    if device.isNull():
-        return "No default Windows printer is available. The handover PDF was saved locally."
-    name = device.printerName()
-    if any(token in name.casefold() for token in ("microsoft print to pdf", "microsoft xps", "onenote", "fax")):
-        return f"Default printer is {name}. Your handover PDF is already saved locally."
-    if device.state() == QPrinter.PrinterState.Error:
-        return f"Default printer {name} is offline or unavailable. The handover PDF was saved locally."
-    printer = QPrinter(device, QPrinter.PrinterMode.ScreenResolution)
-    printer.setResolution(300)
+def print_pdf(path: Path, printer: QPrinter | None = None) -> str:
+    if printer is None:
+        device = QPrinterInfo.defaultPrinter()
+        if device.isNull():
+            return "No default Windows printer is available. The handover PDF was saved locally."
+        name = device.printerName()
+        if any(token in name.casefold() for token in ("microsoft print to pdf", "microsoft xps", "onenote", "fax")):
+            return f"Default printer is {name}. Your handover PDF is already saved locally."
+        if device.state() == QPrinter.PrinterState.Error:
+            return f"Default printer {name} is offline or unavailable. The handover PDF was saved locally."
+        printer = QPrinter(device, QPrinter.PrinterMode.ScreenResolution)
+        printer.setResolution(300)
     printer.setDocName("SecVerse handover")
     if not paint_print_job(path, printer):
         return "The printer reported a failure. The PDF was saved locally."
-    return "Handover submitted to the default Windows printer."
+    selected = printer.printerName() or "the selected Windows printer"
+    return f"Handover submitted to {selected}."

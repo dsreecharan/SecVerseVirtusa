@@ -42,7 +42,7 @@ ICON_ROOT = Path(__file__).resolve().parents[1] / "assets" / "ui" / "lucide"
 def stylesheet(theme: dict) -> str:
     return Template("""
     QMainWindow, QWidget#Workspace, QDialog#EntryEditor { background: $window; }
-    QWidget { color: $ink; font-family: 'Segoe UI Variable Text', 'Inter', 'Plus Jakarta Sans', 'Segoe UI'; font-size: 14px; }
+    QWidget { color: $ink; font-family: 'Segoe UI Variable Text', 'Inter', 'Plus Jakarta Sans', 'Segoe UI'; font-size: 10.5pt; }
     QFrame#Sidebar { background: $rail; border-right: 1px solid $border; }
     QFrame#TopBar { border-bottom: 1px solid $border; }
     QFrame#Card { background: $surface; border: 1px solid $border; border-radius: 18px; }
@@ -51,17 +51,17 @@ def stylesheet(theme: dict) -> str:
     QFrame#Notice { background: $raised; border: 1px solid $border; border-radius: 14px; }
     QFrame#HeroNotice { background: $hero; border: 1px solid $hero; border-radius: 16px; }
     QFrame#HeroNotice QLabel { color: $hero_ink; }
-    QFrame#HeroNotice QLabel#Caption { color: $hero_muted; font-size: 12px; }
-    QLabel#Brand, QLabel#Section { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 16px; font-weight: 700; }
-    QLabel#Brand { font-size: 17px; }
+    QFrame#HeroNotice QLabel#Caption { color: $hero_muted; font-size: 9pt; }
+    QLabel#Brand, QLabel#Section { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 12pt; font-weight: 700; }
+    QLabel#Brand { font-size: 13pt; }
     QLabel#BrandBadge { background: $action; border-radius: 10px; }
-    QLabel#Heading { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 26px; font-weight: 700; }
-    QLabel#VoiceTitle { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 28px; font-weight: 700; }
-    QLabel#Metric { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 24px; font-weight: 700; }
-    QLabel#Caption, QLabel#NavGroup { color: $muted; font-size: 13px; }
-    QLabel#NavGroup { font-weight: 600; font-size: 12px; }
-    QLabel#Badge { font-size: 12px; font-weight: 700; }
-    QLabel#Status { background: $active; color: $accent; padding: 7px 13px; border-radius: 12px; font-weight: 600; font-size: 13px; }
+    QLabel#Heading { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 19.5pt; font-weight: 700; }
+    QLabel#VoiceTitle { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 21pt; font-weight: 700; }
+    QLabel#Metric { font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI'; font-size: 18pt; font-weight: 700; }
+    QLabel#Caption, QLabel#NavGroup { color: $muted; font-size: 9.5pt; }
+    QLabel#NavGroup { font-weight: 600; font-size: 9pt; }
+    QLabel#Badge { font-size: 9pt; font-weight: 700; }
+    QLabel#Status { background: $active; color: $accent; padding: 7px 13px; border-radius: 12px; font-weight: 600; font-size: 9.5pt; }
     QLabel#Warning { color: $attention; font-weight: 600; }
     QPushButton, QComboBox, QLineEdit { background: $surface; border: 1px solid $border; border-radius: 13px; padding: 8px 14px; min-height: 20px; }
     QComboBox { padding-right: 30px; }
@@ -252,7 +252,7 @@ class EventDelegate(QStyledItemDelegate):
             icon(row["icon"], colors[row["tone"]], 17).paint(painter, int(left), int(top + 2), 17, 17)
             left += 26
         font = QFont(option.font)
-        font.setPixelSize(12)
+        font.setPointSizeF(9.0)
         painter.setFont(font)
         painter.setPen(QColor(colors["muted"]))
         title = row["kind"] + ("   /   " + row["time"] if row["time"] else "")
@@ -268,7 +268,7 @@ class EventDelegate(QStyledItemDelegate):
         line = float(max(0, badge.left() - left - 6))
         painter.drawText(QRectF(left, top, line, 21), Qt.AlignmentFlag.AlignVCenter,
                          painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, int(line)))
-        font.setPixelSize(15)
+        font.setPointSizeF(11.0)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         painter.setPen(QColor(colors["ink"]))

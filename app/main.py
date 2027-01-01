@@ -74,11 +74,14 @@ def main() -> int:
         args.self_test.parent.mkdir(parents=True, exist_ok=True)
         args.self_test.write_text(json.dumps(result, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
         return 0 if all(check["ok"] for check in result["checks"].values()) else 1
+    from PySide6.QtGui import QFont
     from PySide6.QtWidgets import QApplication
 
     from app.ui import Window
 
     app = QApplication([sys.argv[0]])
+    if app.font().pointSizeF() <= 0:
+        app.setFont(QFont("Segoe UI", 10))
     app.setApplicationName("SecVerse Edge")
     window = Window(settings, listen=not args.no_mic, demonstration=args.synthetic_audio)
     window.show()

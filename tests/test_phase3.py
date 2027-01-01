@@ -268,3 +268,89 @@ def test_print_pdf_skips_virtual_and_offline_printers_fast(tmp_path, monkeypatch
                                 state=lambda: QPrinter.PrinterState.Error)
     ))
     assert "offline or unavailable" in report_mod.print_pdf(tmp_path / "handover.pdf")
+
+
+def test_stylesheet_avoids_negative_point_size_and_multiple_printers_prompt(tmp_path, monkeypatch):
+    import re
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt, qInstallMessageHandler
+    from PySide6.QtGui import QFont
+    from PySide6.QtPrintSupport import QPrinterInfo
+    from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
+    import app.ui as ui_mod
+    from app.ui_components import THEMES, EventList, stylesheet
+
+    app = QApplication.instance() or QApplication([])
+    if app.font().pointSizeF() <= 0:
+        app.setFont(QFont("Segoe UI", 10))
+    css = stylesheet(THEMES["Clinical Navy"])
+    assert re.search(r"font-size:\s*[^;}]*px", css) is None
+    assert "font-size: 10.5pt;" in css
+
+    warnings: list[str] = []
+    previous = qInstallMessageHandler(lambda _mode, _ctx, msg: warnings.append(msg))
+    try:
+        host = QWidget()
+        host.setStyleSheet(css)
+        layout = QVBoxLayout(host)
+        combo = QComboBox(host)
+        combo.addItem("Default")
+        btn = QPushButton("Print", host)
+        events = EventList()
+        item = QListWidgetItem()
+        item.setData(Qt.ItemDataRole.UserRole, {
+            "tone": "positive", "icon": "stethoscope", "kind": "Finding", "time": "12:00",
+            "status": "Confirmed", "summary": "Test entry",
+        })
+        events.addItem(item)
+        layout.addWidget(combo)
+        layout.addWidget(btn)
+        layout.addWidget(events)
+        host.resize(400, 300)
+        host.grab()
+        app.processEvents()
+        assert not any("Point size <= 0" in msg for msg in warnings), warnings
+    finally:
+        qInstallMessageHandler(previous)
+
+    monkeypatch.setattr(
+        QPrinterInfo,
+        "availablePrinters",
+        staticmethod(lambda: [QPrinterInfo(), QPrinterInfo()]),
+    )
+    opened: list[bool] = []
+    started: list[tuple] = []
+
+    class FakeDialog:
+        def __init__(self, printer, parent=None):
+            self.printer = printer
+            self.parent = parent
+
+        def setWindowTitle(self, _title):
+            pass
+
+        def exec(self):
+            opened.append(True)
+            return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(ui_mod, "QPrintDialog", FakeDialog)
+    fake_window = SimpleNamespace(
+        report_status=SimpleNamespace(setText=lambda txt: started.append(("status", txt))),
+        reports_print=SimpleNamespace(setEnabled=lambda _v: None),
+        start_document_job=lambda req, fn: started.append((req, fn)),
+    )
+    ui_mod.Window.start_print(fake_window, tmp_path / "handover.pdf", "print")
+    assert opened == [True]
+    assert started == [("status", "Print canceled.")]
+
+    # Accept dialog submits the configured printer
+    class AcceptingDialog(FakeDialog):
+        def exec(self):
+            opened.append(True)
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ui_mod, "QPrintDialog", AcceptingDialog)
+    started.clear()
+    ui_mod.Window.start_print(fake_window, tmp_path / "handover.pdf", "print")
+    assert len(opened) == 2
+    assert any(isinstance(item[0], tuple) and item[0][0] == "print" for item in started)

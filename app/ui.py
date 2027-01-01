@@ -8,9 +8,10 @@ from pathlib import Path
 from threading import Thread
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QSettings, QThreadPool, QTimer, Qt, QUrl
-from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QPainter, QPen, QPixmap
+from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QPageSize, QPainter, QPen, QPixmap
+from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout,
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTabBar, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -1816,9 +1817,28 @@ class Window(QMainWindow):
         self.start_print(Path(path), "voice_print")
 
     def start_print(self, path: Path, operation: str) -> None:
+        selected_printer: QPrinter | None = None
+        if operation == "print":
+            printers = QPrinterInfo.availablePrinters()
+            if len(printers) > 1:
+                default_device = QPrinterInfo.defaultPrinter()
+                selected_printer = (
+                    QPrinter(default_device, QPrinter.PrinterMode.ScreenResolution)
+                    if not default_device.isNull()
+                    else QPrinter(QPrinter.PrinterMode.ScreenResolution)
+                )
+                selected_printer.setResolution(300)
+                selected_printer.setDocName("SecVerse handover")
+                selected_printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+                dialog = QPrintDialog(selected_printer, self)
+                dialog.setWindowTitle("Print clinical handover")
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    self.report_status.setText("Print canceled.")
+                    return
         self.reports_print.setEnabled(False)
-        self.report_status.setText(f"Submitting {path.stem} to the printer…")
-        self.start_document_job((operation, path), lambda: print_pdf(path))
+        target_name = selected_printer.printerName() if selected_printer is not None else ""
+        self.report_status.setText(f"Submitting {path.stem} to {target_name or 'the printer'}…")
+        self.start_document_job((operation, path), lambda p=selected_printer: print_pdf(path, printer=p))
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.worker.stop.set()
