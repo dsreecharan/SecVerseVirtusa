@@ -392,3 +392,139 @@ def test_offline_first_ambulance_clinical_sync_dispatch_siren_and_operator_feed(
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_separate_web_portals_login_log_and_unified_realtime_map(tmp_path, monkeypatch):
+    from threading import Thread
+    import requests
+    from PySide6.QtWidgets import QApplication
+    from app.ambulance_sync import OfflineSyncOutbox
+    from app.settings import Settings
+    from app.transfer_relay import RelayServer, RelayStore
+    from app.ui import DISPATCH_PAGE, Window
+    from scripts.handover_demo import credentials
+
+    root = tmp_path / "relay"
+    root.mkdir()
+    desktop = tmp_path / "desktop"
+    desktop.mkdir()
+    auth = credentials(root)
+    relay_store = RelayStore(root / "relay.sqlite3", bytes.fromhex(auth["key"]))
+
+    with RelayServer(
+        0, relay_store, auth["sender"], auth["hospitals"],
+        ambulance_tokens=auth["ambulances"], desktop_data=desktop, live_network=False,
+    ) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            op_h = {"Authorization": f"Bearer {auth['sender']}"}
+            hosp_h = {"Authorization": f"Bearer {auth['hospitals']['demo-fhir']}"}
+            pdf_hosp_h = {"Authorization": f"Bearer {auth['hospitals']['demo-pdf']}"}
+            amb_tok = auth["ambulances"]["ALS-104"]
+            amb_h = {"Authorization": f"Bearer {amb_tok}"}
+
+            with requests.Session() as s:
+                s.trust_env = False
+
+                # 1) Dedicated HTML routes serve the Web App portal cleanly
+                for route in ("/", "/operator", "/hospital", "/ambulance"):
+                    page = s.get(f"{url}{route}", timeout=5)
+                    assert page.status_code == 200
+                    assert "SecVerse" in page.text
+
+                # 2) Portal-level RBAC + Login Audit Log recording (SUCCESS / DENIED / FAILED)
+                assert s.get(f"{url}/api/session?portal=operator&client=web-app",
+                             headers={"Authorization": "Bearer wrong-token"}, timeout=5).status_code == 401
+                assert s.get(f"{url}/api/session?portal=hospital&client=web-app",
+                             headers=op_h, timeout=5).status_code == 403
+                assert s.get(f"{url}/api/session?portal=operator&client=web-app",
+                             headers=hosp_h, timeout=5).status_code == 403
+
+                op_sess = s.get(f"{url}/api/session?portal=operator&client=web-app", headers=op_h, timeout=5)
+                assert op_sess.status_code == 200
+                hosp_sess = s.get(f"{url}/api/session?portal=hospital&client=web-app", headers=hosp_h, timeout=5)
+                assert hosp_sess.status_code == 200
+
+                # 3) Windows Ambulance sync records its own windows-app login cleanly (once per session)
+                outbox = OfflineSyncOutbox(desktop)
+                sync_res = outbox.sync(url, amb_tok, "ALS-104")
+                assert sync_res["online"] is True
+
+                # 4) Operator sees cross-role login audit entries; Hospital sees only its own logins
+                op_state = s.get(f"{url}/api/operator/state", headers=op_h, timeout=5).json()
+                statuses = {(e["role"], e["portal"], e["status"]) for e in op_state["logins"]}
+                assert ("unknown", "/api/session", "FAILED") in statuses
+                assert ("operator", "/hospital", "DENIED") in statuses
+                assert ("hospital", "/operator", "DENIED") in statuses
+                assert ("operator", "/operator", "SUCCESS") in statuses
+                assert ("hospital", "/hospital", "SUCCESS") in statuses
+                assert ("ambulance", "/ambulance", "SUCCESS") in statuses
+                assert any(
+                    e["actor"] == "ALS-104" and e["status"] == "SUCCESS" and "windows-app" in e["detail"]
+                    for e in op_state["logins"]
+                )
+
+                hosp_inbox = s.get(f"{url}/api/inbox", headers=hosp_h, timeout=5).json()
+                assert hosp_inbox["logins"]
+                assert all(e["actor"] == "demo-fhir" for e in hosp_inbox["logins"])
+                pdf_inbox = s.get(f"{url}/api/inbox", headers=pdf_hosp_h, timeout=5).json()
+                assert pdf_inbox["logins"] == []
+
+                # 5) Unified Real-Time Map synchronization across Operator Web, Hospital Web, & Windows Ambulance
+                style_res = s.post(
+                    f"{url}/api/operator/dispatch",
+                    json={"action": "set_map_style", "style": "bhuvan"},
+                    headers=op_h,
+                    timeout=5,
+                )
+                assert style_res.status_code == 200
+                op_after = style_res.json()
+                amb_after = s.get(f"{url}/api/ambulance/state", headers=amb_h, timeout=5).json()
+                hosp_after = s.get(f"{url}/api/inbox", headers=hosp_h, timeout=5).json()
+
+                assert op_after["dispatch"]["map_style"] == "bhuvan"
+                assert amb_after["map_style"] == "bhuvan"
+                assert hosp_after["map_data"]["map_style"] == "bhuvan"
+                assert len(amb_after["all_calls"]) == len(op_after["dispatch"]["calls"])
+                assert len(amb_after["all_ambulances"]) == len(op_after["dispatch"]["ambulances"])
+                assert len(amb_after["hospitals"]) == len(op_after["dispatch"]["hospitals"])
+                assert hosp_after["map_data"]["calls"]
+                assert all(
+                    h["exchange_facility"] == "demo-fhir"
+                    for h in hosp_after["map_data"]["hospitals"]
+                )
+                assert all(
+                    u["target_hospital_id"] in {h["hospital_id"] for h in hosp_after["map_data"]["hospitals"]}
+                    for u in hosp_after["map_data"]["ambulances"]
+                )
+
+                # Hospital tile endpoint enforces Hospital RBAC
+                assert s.get(f"{url}/api/inbox/tile/street/13/5879_3678.png", timeout=5).status_code in (401, 403)
+                assert s.get(f"{url}/api/inbox/tile/street/13/5879_3678.png", headers=op_h, timeout=5).status_code in (401, 403)
+
+            # 6) Desktop Windows App connects cleanly to /operator and /hospital Web App URLs
+            monkeypatch.setenv("SECVERSE_NO_EMBEDDED_RELAY", "1")
+            monkeypatch.setenv("SECVERSE_RELAY_URL", url)
+            monkeypatch.setenv("SECVERSE_RELAY_TOKEN", auth["sender"])
+            monkeypatch.setenv("SECVERSE_LOCAL_RELAY_CREDENTIALS", str(root / "credentials.json"))
+            opened_urls = []
+            monkeypatch.setattr("app.dispatch_ui.QDesktopServices.openUrl", lambda qurl: opened_urls.append(qurl.toString()) or True)
+            monkeypatch.setattr("app.transfer_ui.QDesktopServices.openUrl", lambda qurl: opened_urls.append(qurl.toString()) or True)
+
+            app = QApplication.instance() or QApplication([])
+            win = Window(Settings(tmp_path / "models", desktop), listen=False, start_worker=False)
+            try:
+                win.navigate(DISPATCH_PAGE)
+                win.dispatch_widget.open_web_app("operator")
+                win.dispatch_widget.open_web_app("hospital")
+                win.transfer_panel.open_portal("operator")
+                win.transfer_panel.open_portal("hospital")
+                assert f"{url}/operator" in opened_urls
+                assert f"{url}/hospital" in opened_urls
+            finally:
+                win.close()
+        finally:
+            server.shutdown()
+            thread.join()

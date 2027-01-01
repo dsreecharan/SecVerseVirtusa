@@ -23,11 +23,11 @@
     </header>
 
     <form id="signin" class="card signin-card">
-      <h2>Sign in with role access token</h2>
-      <p class="muted">Server-enforced RBAC: <strong>Operator</strong> manages 112 calls &amp; fleet dispatch; <strong>Ambulance MDT</strong> shows your assigned call &amp; live navigation; <strong>Hospital Staff</strong> receives incoming ambulances &amp; clinical charts.</p>
-      <label for="token">Access token (Operator, Ambulance Unit MDT, or Hospital Staff)</label>
+      <h2 id="signin-title">Sign in with role access token</h2>
+      <p id="signin-subtitle" class="muted">Server-enforced RBAC: <strong>Operator Web App</strong> (<code>/operator</code>) manages 112 calls &amp; fleet; <strong>Hospital Web App</strong> (<code>/hospital</code>) receives incoming ambulances &amp; clinical handovers; <strong>Windows Desktop App</strong> runs the Ambulance POV.</p>
+      <label for="token">Access token</label>
       <div class="controls">
-        <input id="token" type="password" autocomplete="off" placeholder="Paste role token from SecVerse Desktop → Hospital exchange" required>
+        <input id="token" type="password" autocomplete="off" placeholder="Paste role token from SecVerse Desktop → 112 Dispatch / Hospital exchange" required>
         <button type="submit" class="primary">Open portal</button>
       </div>
     </form>
@@ -56,6 +56,13 @@
         <div class="kpi"><span class="muted">Imported / Accepted</span><strong id="kpi-hosp-accepted">0</strong></div>
       </div>
 
+      <div class="card map-card" id="hosp-map-card">
+        <div class="map-wrap">
+          <canvas id="hosp-map" width="760" height="300"></canvas>
+          <div id="hosp-map-hud" class="map-hud"></div>
+        </div>
+      </div>
+
       <article id="hosp-incoming-card" class="card" hidden>
         <h3>Incoming ambulances en route</h3>
         <div class="table-wrap">
@@ -80,6 +87,16 @@
           <div id="chart-detail-body" class="chart-sections"></div>
         </article>
       </section>
+
+      <article class="card section-block">
+        <h3>Hospital access &amp; login log</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Timestamp</th><th>Actor</th><th>Portal</th><th>Result</th><th>IP</th><th>Detail</th></tr></thead>
+            <tbody id="hosp-login-body"></tbody>
+          </table>
+        </div>
+      </article>
     </section>
 
     <!-- 112 OPERATOR DASHBOARD (RBAC: role === 'operator') -->
@@ -120,6 +137,7 @@
                 <button type="button" id="tab-units" class="tab active">Live ambulances</button>
                 <button type="button" id="tab-hospitals" class="tab">Nearby hospitals</button>
                 <button type="button" id="tab-audit" class="tab">Relay audit</button>
+                <button type="button" id="tab-logins" class="tab">Login log</button>
               </div>
             </div>
             <div id="op-units-wrap" class="table-wrap">
@@ -138,6 +156,12 @@
               <table>
                 <thead><tr><th>Timestamp</th><th>Encounter</th><th>Hospital</th><th>Actor</th><th>Action</th></tr></thead>
                 <tbody id="op-audit-body"></tbody>
+              </table>
+            </div>
+            <div id="op-logins-wrap" class="table-wrap" hidden>
+              <table>
+                <thead><tr><th>Timestamp</th><th>Role</th><th>Actor</th><th>Portal</th><th>Result</th><th>IP</th><th>Detail</th></tr></thead>
+                <tbody id="op-logins-body"></tbody>
               </table>
             </div>
           </div>

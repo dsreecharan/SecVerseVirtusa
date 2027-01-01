@@ -3,34 +3,62 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QHBoxLayout, QPushButton, QVBoxLayout, QWidget,
 )
 
 from app.ambulance_sync import OfflineSyncOutbox
 from app.audio.models import play_chime
-from app.handover_transfer import local_ambulance_tokens
-from app.map_services import TILE_SIZE, TileCache, latlon_to_world_px
+from app.handover_transfer import local_ambulance_tokens, local_hospital_tokens
+from app.map_services import TILE_SIZE, TILE_STYLES, TileCache, latlon_to_world_px
 from app.ui_components import card, label
 
 
 class MiniNavMapWidget(QWidget):
-    """Offline-first QPainter navigation map using cached slippy tiles plus vector route overlays."""
+    """Offline-first QPainter navigation map using shared cached/live tiles + real-time CAD overlays."""
+
+    tile_ready = Signal()
 
     def __init__(self, tile_dir: Path):
         super().__init__()
-        self.setMinimumHeight(310)
+        self.setMinimumHeight(320)
         self.cache = TileCache(tile_dir)
         self.style = "street"
-        self.zoom = 14
+        self.zoom = 13
+        self.online = False
         self.state: dict | None = None
         self._pix_cache: dict[tuple[str, int, int, int], QPixmap] = {}
+        self._pending_tiles: set[tuple[str, int, int, int]] = set()
+        self._tile_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="amb-tile")
+        self.tile_ready.connect(self.update)
 
-    def set_state(self, state: dict | None) -> None:
+    def set_state(self, state: dict | None, *, online: bool) -> None:
         self.state = state
+        self.online = online
         self.update()
+
+    def set_style(self, style: str) -> None:
+        if style in TILE_STYLES and style != self.style:
+            self.style = style
+            self.update()
+
+    def _request_tile(self, style: str, z: int, x: int, y: int) -> None:
+        key = (style, z, x, y)
+        if not self.online or key in self._pending_tiles:
+            return
+        self._pending_tiles.add(key)
+
+        def _fetch():
+            try:
+                raw = self.cache.fetch_tile(style, z, x, y)
+                if raw:
+                    self.tile_ready.emit()
+            finally:
+                self._pending_tiles.discard(key)
+
+        self._tile_pool.submit(_fetch)
 
     def _tile_pixmap(self, z: int, x: int, y: int) -> QPixmap | None:
         key = (self.style, z, x, y)
@@ -38,6 +66,7 @@ class MiniNavMapWidget(QWidget):
             return self._pix_cache[key]
         raw = self.cache.get_cached(self.style, z, x, y)
         if not raw:
+            self._request_tile(self.style, z, x, y)
             return None
         pix = QPixmap()
         if pix.loadFromData(raw):
@@ -84,48 +113,67 @@ class MiniNavMapWidget(QWidget):
             px, py = latlon_to_world_px(float(lat), float(lon), self.zoom)
             return QPointF(px - left, py - top)
 
-        nav = state.get("navigation") or {}
-        pts = nav.get("route_points") or unit.get("route_points") or []
-        if len(pts) >= 2:
-            pen_color = "#7dd3fc" if unit.get("status") == "Transporting" else "#38bdf8"
-            painter.setPen(QPen(QColor(pen_color), 3.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            qpts = [to_xy(p[0], p[1]) for p in pts]
-            for a, b in zip(qpts, qpts[1:]):
-                painter.drawLine(a, b)
+        all_ambulances = state.get("all_ambulances") or ([unit] if unit else [])
+        for amb in all_ambulances:
+            pts = amb.get("route_points") or []
+            if len(pts) >= 2:
+                is_self = amb.get("unit_id") == unit.get("unit_id")
+                pen_color = "#7dd3fc" if (is_self and amb.get("status") == "Transporting") else (
+                    "#38bdf8" if is_self else "#3b82f6"
+                )
+                painter.setPen(QPen(QColor(pen_color), 4.0 if is_self else 2.0,
+                                    Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                qpts = [to_xy(p[0], p[1]) for p in pts]
+                for a, b in zip(qpts, qpts[1:]):
+                    painter.drawLine(a, b)
 
         painter.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
-        if hosp and hosp.get("lat") is not None:
-            hp = to_xy(hosp["lat"], hosp["lon"])
-            painter.setBrush(QColor("#1d4ed8"))
-            painter.setPen(QPen(QColor("#ffffff"), 2))
-            painter.drawRoundedRect(hp.x() - 10, hp.y() - 10, 20, 20, 4, 4)
-            painter.drawText(int(hp.x() - 4), int(hp.y() + 4), "H")
-            painter.fillRect(int(hp.x() + 13), int(hp.y() - 9), 185, 18, QColor(7, 19, 38, 220))
-            painter.setPen(QColor("#e6f2fa"))
-            painter.drawText(int(hp.x() + 17), int(hp.y() + 4), str(hosp.get("name", "Hospital"))[:26])
+        hospitals = state.get("hospitals") or ([hosp] if hosp else [])
+        for h_item in hospitals:
+            if h_item and h_item.get("lat") is not None:
+                hp = to_xy(h_item["lat"], h_item["lon"])
+                is_target = bool(hosp and h_item.get("hospital_id") == hosp.get("hospital_id"))
+                fill = "#7a2c38" if h_item.get("status") == "Divert" else ("#1d4ed8" if is_target else "#0f3460")
+                painter.setBrush(QColor(fill))
+                painter.setPen(QPen(QColor("#ffffff"), 2 if is_target else 1.5))
+                painter.drawRoundedRect(hp.x() - 10, hp.y() - 10, 20, 20, 4, 4)
+                painter.drawText(int(hp.x() - 4), int(hp.y() + 4), "H")
+                if is_target or len(hospitals) <= 6:
+                    painter.fillRect(int(hp.x() + 13), int(hp.y() - 9), 175, 18, QColor(7, 19, 38, 215))
+                    painter.setPen(QColor("#e6f2fa"))
+                    painter.drawText(int(hp.x() + 17), int(hp.y() + 4), str(h_item.get("name", "Hospital"))[:24])
 
-        if call and call.get("lat") is not None:
-            cp = to_xy(call["lat"], call["lon"])
-            painter.setBrush(QColor("#ef4444"))
-            painter.setPen(QPen(QColor("#ffffff"), 2))
-            painter.drawEllipse(cp, 8.5, 8.5)
-            lbl = f"{call.get('call_id', 'CALL')} · {str(call.get('priority', '')).split(' ')[0]}"
-            painter.fillRect(int(cp.x() + 12), int(cp.y() - 9), 130, 18, QColor(7, 19, 38, 220))
-            painter.setPen(QColor("#fecaca"))
-            painter.drawText(int(cp.x() + 16), int(cp.y() + 4), lbl)
+        all_calls = state.get("all_calls") or ([call] if call else [])
+        for c_item in all_calls:
+            if c_item and c_item.get("lat") is not None:
+                cp = to_xy(c_item["lat"], c_item["lon"])
+                is_mine = bool(call and c_item.get("call_id") == call.get("call_id"))
+                color = "#ff4d5a" if c_item.get("priority") == "P1 Critical" else "#f5a623"
+                painter.setBrush(QColor(color))
+                painter.setPen(QPen(QColor("#ffffff"), 2.5 if is_mine else 1.2))
+                painter.drawEllipse(cp, 9.5 if is_mine else 7.0, 9.5 if is_mine else 7.0)
+                lbl = f"{c_item.get('call_id', 'CALL')} · {str(c_item.get('priority', '')).split(' ')[0]}"
+                painter.fillRect(int(cp.x() + 12), int(cp.y() - 9), 125, 18, QColor(7, 19, 38, 220))
+                painter.setPen(QColor("#fecaca"))
+                painter.drawText(int(cp.x() + 16), int(cp.y() + 4), lbl)
 
-        if unit and unit.get("lat") is not None:
-            up = to_xy(unit["lat"], unit["lon"])
-            painter.setBrush(QColor("#38bdf8"))
-            painter.setPen(QPen(QColor("#ffffff"), 2.5))
-            painter.drawEllipse(up, 9.5, 9.5)
-            painter.fillRect(int(up.x() + 12), int(up.y() - 9), 80, 18, QColor(7, 19, 38, 230))
-            painter.setPen(QColor("#bae6fd"))
-            painter.drawText(int(up.x() + 16), int(up.y() + 4), str(unit.get("unit_id", "EMS")))
+        for amb in all_ambulances:
+            if amb and amb.get("lat") is not None:
+                up = to_xy(amb["lat"], amb["lon"])
+                is_self = amb.get("unit_id") == unit.get("unit_id")
+                painter.setBrush(QColor("#38bdf8" if is_self else "#60a5fa"))
+                painter.setPen(QPen(QColor("#ffffff"), 2.5 if is_self else 1.5))
+                painter.drawEllipse(up, 9.5 if is_self else 6.5, 9.5 if is_self else 6.5)
+                painter.fillRect(int(up.x() + 12), int(up.y() - 9), 72, 18, QColor(7, 19, 38, 230))
+                painter.setPen(QColor("#bae6fd"))
+                painter.drawText(int(up.x() + 16), int(up.y() + 4), str(amb.get("unit_id", "EMS")))
+
+    def shutdown(self) -> None:
+        self._tile_pool.shutdown(wait=False, cancel_futures=True)
 
 
 class AmbulanceDispatchWidget(QWidget):
-    """Offline-first Windows Ambulance POV for 112 assignment alerts, navigation, and live sync."""
+    """Offline-first Windows Ambulance POV with shared live map, 112 sirens, and Web App launchers."""
 
     assignment_alert = Signal(dict)
     sync_status_changed = Signal(str, bool)
@@ -134,7 +182,9 @@ class AmbulanceDispatchWidget(QWidget):
         super().__init__(parent)
         self.data = data
         self.relay_url = configuration[0] if configuration else ""
+        self.operator_token = configuration[1] if configuration else ""
         self.amb_tokens = local_ambulance_tokens(configuration) if configuration else {}
+        self.hosp_tokens = local_hospital_tokens(configuration) if configuration else {}
         self.unit_id = next(iter(self.amb_tokens), "ALS-101")
         self.outbox = OfflineSyncOutbox(data)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="amb-sync")
@@ -142,6 +192,7 @@ class AmbulanceDispatchWidget(QWidget):
         self.siren_muted = False
         self.last_alerted_call: str | None = None
         self.current_state: dict | None = None
+        self._style_locked_by_user = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -162,6 +213,13 @@ class AmbulanceDispatchWidget(QWidget):
         self.unit_combo.currentIndexChanged.connect(self._on_unit_changed)
         cfg_row.addWidget(self.unit_combo)
 
+        cfg_row.addWidget(label("Map layer", "Caption"))
+        self.layer_combo = QComboBox()
+        for style_key, (style_title, _) in TILE_STYLES.items():
+            self.layer_combo.addItem(style_title, style_key)
+        self.layer_combo.currentIndexChanged.connect(self._on_layer_changed)
+        cfg_row.addWidget(self.layer_combo)
+
         self.offline_toggle = QCheckBox("Offline mode (queue locally & sync on reconnect)")
         self.offline_toggle.toggled.connect(lambda _: self.trigger_sync())
         cfg_row.addWidget(self.offline_toggle, 1)
@@ -171,6 +229,15 @@ class AmbulanceDispatchWidget(QWidget):
         cfg_row.addWidget(self.sync_btn)
         cfg_row.addWidget(self.mute_btn)
         top_layout.addLayout(cfg_row)
+
+        launch_row = QHBoxLayout()
+        self.open_op_btn = self._btn("Open Operator Web App (/operator)", lambda: self.open_web_app("operator"))
+        self.open_hosp_btn = self._btn("Open Hospital Web App (/hospital)", lambda: self.open_web_app("hospital"))
+        self.portal_hint = label("Copies the role access token cleanly and launches the matching web portal.", "Caption")
+        launch_row.addWidget(self.open_op_btn)
+        launch_row.addWidget(self.open_hosp_btn)
+        launch_row.addWidget(self.portal_hint, 1)
+        top_layout.addLayout(launch_row)
         root.addWidget(top_card)
 
         nav_card, nav_layout = card("HeroNotice")
@@ -205,7 +272,7 @@ class AmbulanceDispatchWidget(QWidget):
         self.poller.timeout.connect(self._check_future)
         self.auto_timer = QTimer(self)
         self.auto_timer.timeout.connect(self.trigger_sync)
-        self.auto_timer.start(3000)
+        self.auto_timer.start(1500)
         self._load_initial_cache()
 
     @staticmethod
@@ -216,6 +283,23 @@ class AmbulanceDispatchWidget(QWidget):
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.clicked.connect(cb)
         return b
+
+    def open_web_app(self, portal: str) -> None:
+        if not self.relay_url:
+            self.portal_hint.setText("Relay URL unavailable in standalone offline mode.")
+            return
+        tok = self.operator_token if portal == "operator" else self.hosp_tokens.get("demo-fhir", "")
+        if tok:
+            QApplication.clipboard().setText(tok)
+        target = f"{self.relay_url.rstrip('/')}/{portal}"
+        QDesktopServices.openUrl(QUrl(target))
+        self.portal_hint.setText(f"Opened {target} and copied the {portal} access token to clipboard.")
+
+    def _on_layer_changed(self) -> None:
+        style = self.layer_combo.currentData()
+        if style:
+            self._style_locked_by_user = True
+            self.map_widget.set_style(str(style))
 
     def _zoom(self, delta: int) -> None:
         self.map_widget.zoom = max(10, min(17, self.map_widget.zoom + delta))
@@ -262,7 +346,9 @@ class AmbulanceDispatchWidget(QWidget):
 
     def set_configuration(self, configuration: tuple[str, str] | None) -> None:
         self.relay_url = configuration[0] if configuration else ""
+        self.operator_token = configuration[1] if configuration else ""
         self.amb_tokens = local_ambulance_tokens(configuration) if configuration else {}
+        self.hosp_tokens = local_hospital_tokens(configuration) if configuration else {}
         self.trigger_sync()
 
     def trigger_sync(self) -> None:
@@ -287,6 +373,12 @@ class AmbulanceDispatchWidget(QWidget):
         state = res.get("state")
         if state:
             self.current_state = state
+            shared_style = state.get("map_style")
+            if not self._style_locked_by_user and shared_style in TILE_STYLES:
+                idx = self.layer_combo.findData(shared_style)
+                if idx >= 0 and self.layer_combo.currentIndex() != idx:
+                    self.layer_combo.setCurrentIndex(idx)
+                self.map_widget.set_style(shared_style)
         online = bool(res.get("online"))
         pc, pa = int(res.get("pending_clinical", 0)), int(res.get("pending_actions", 0))
         self._render_state(self.current_state, online=online, pending_c=pc, pending_a=pa)
@@ -309,7 +401,7 @@ class AmbulanceDispatchWidget(QWidget):
         self.sync_pill.setText(pill)
         self.sync_status_changed.emit(pill, online)
 
-        self.map_widget.set_state(state)
+        self.map_widget.set_state(state, online=online)
         unit = (state or {}).get("unit") or {}
         call = (state or {}).get("active_call")
         hosp = (state or {}).get("target_hospital")
@@ -339,4 +431,5 @@ class AmbulanceDispatchWidget(QWidget):
     def shutdown(self) -> None:
         self.auto_timer.stop()
         self.poller.stop()
+        self.map_widget.shutdown()
         self.executor.shutdown(wait=False, cancel_futures=True)

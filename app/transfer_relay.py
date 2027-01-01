@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid5
 
 from cryptography.exceptions import InvalidTag
@@ -108,6 +108,39 @@ class RelayStore:
                 updated TEXT NOT NULL,
                 payload BLOB NOT NULL
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS login_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                role TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                portal TEXT NOT NULL,
+                status TEXT NOT NULL,
+                client_ip TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                at TEXT NOT NULL
+            )""")
+
+    def record_login(self, role: str, actor: str, portal: str, status: str, client_ip: str, detail: str = "") -> None:
+        with self.transaction() as db:
+            db.execute(
+                "INSERT INTO login_log (role, actor, portal, status, client_ip, detail, at) VALUES (?,?,?,?,?,?,?)",
+                (role, actor, portal, status, client_ip, detail[:160], utc_now()),
+            )
+
+    def recent_logins(self, limit: int = 80, *, actor: str | None = None) -> list[dict]:
+        with self.transaction(write=False) as db:
+            if actor:
+                rows = db.execute(
+                    "SELECT id, role, actor, portal, status, client_ip, detail, at FROM login_log "
+                    "WHERE actor=? ORDER BY id DESC LIMIT ?",
+                    (actor, limit),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT id, role, actor, portal, status, client_ip, detail, at FROM login_log "
+                    "ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [dict(row) for row in rows]
 
     def upsert_live_clinical(self, unit_id: str, data: dict) -> dict:
         encounter_id = str(UUID(str(data.get("encounter_id") or "")))
@@ -362,6 +395,7 @@ class RelayServer(ThreadingHTTPServer):
         self._auth_failures: dict[str, list[float]] = {}
         self.tls_enabled = False
         self.dispatch = DispatchCenter.demo()
+        self.map_style = "street"
         self._last_step = monotonic()
         tile_dir = (desktop_data / "map_tiles") if desktop_data else (store.path.parent / "map_tiles")
         self.tile_cache = TileCache(tile_dir)
@@ -415,6 +449,7 @@ class RelayServer(ThreadingHTTPServer):
     def _serialize_dispatch(self) -> dict:
         return {
             "running": self.dispatch.running,
+            "map_style": self.map_style,
             "center": [self.dispatch.center_lat, self.dispatch.center_lon],
             "tile_styles": {k: v[0] for k, v in TILE_STYLES.items()},
             "calls": [
@@ -497,6 +532,7 @@ class RelayServer(ThreadingHTTPServer):
             "transfers": self.store.list_transfers(),
             "encounters": self._desktop_encounters(),
             "live_clinical": self.store.list_live_clinical(),
+            "logins": self.store.recent_logins(80),
             "audit": self.store.recent_audit(),
             "desktop_linked": bool(self.desktop_data),
         }
@@ -517,13 +553,41 @@ class RelayServer(ThreadingHTTPServer):
             "active_call": call_data,
             "target_hospital": hospital_data,
             "navigation": nav,
+            "all_calls": [c for c in dispatch_data["calls"] if c["status"] != "Cleared"],
+            "all_ambulances": dispatch_data["ambulances"],
             "hospitals": dispatch_data["hospitals"],
             "tile_styles": dispatch_data["tile_styles"],
+            "map_style": dispatch_data["map_style"],
             "center": dispatch_data["center"],
             "facilities": {k: {"name": v[0], "mode": v[1]} for k, v in FACILITIES.items()},
             "transfers": self.store.list_transfers(),
             "encounters": self._desktop_encounters(),
             "desktop_linked": bool(self.desktop_data),
+        }
+
+    def hospital_map_state(self, facility: str) -> dict:
+        with self.dispatch_lock:
+            dispatch_data = self._step_dispatch_locked()
+        hosp_pins = [h for h in dispatch_data["hospitals"] if h["exchange_facility"] == facility]
+        if not hosp_pins:
+            hosp_pins = dispatch_data["hospitals"][:1]
+        hosp_ids = {h["hospital_id"] for h in dispatch_data["hospitals"] if h["exchange_facility"] == facility}
+        incoming_units = [
+            u for u in dispatch_data["ambulances"]
+            if u["status"] in {"En Route", "On Scene", "Transporting"} and u["target_hospital_id"] in hosp_ids
+        ]
+        call_ids = {u["assigned_call_id"] for u in incoming_units if u.get("assigned_call_id")}
+        calls = [c for c in dispatch_data["calls"] if c["call_id"] in call_ids]
+        center = (
+            [hosp_pins[0]["lat"], hosp_pins[0]["lon"]] if hosp_pins else dispatch_data["center"]
+        )
+        return {
+            "center": center,
+            "map_style": dispatch_data["map_style"],
+            "tile_styles": dispatch_data["tile_styles"],
+            "hospitals": hosp_pins,
+            "ambulances": incoming_units,
+            "calls": calls,
         }
 
     def hospital_incoming_units(self, facility: str) -> list[dict]:
@@ -576,6 +640,13 @@ class RelayServer(ThreadingHTTPServer):
 
     def handle_operator_action(self, data: dict) -> dict:
         action = data.get("action")
+        if action == "set_map_style":
+            style = str(data.get("style") or "")
+            if style not in TILE_STYLES:
+                raise RelayError(400, "Unsupported map layer style.")
+            with self.dispatch_lock:
+                self.map_style = style
+            return self.operator_state()
         if action in {"toggle_cad", "new_call", "dispatch_nearest", "assign_hospital",
                       "clear_call", "search", "refresh_hospitals"}:
             with self.dispatch_lock:
@@ -747,6 +818,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_PACKET_BYTES:
                 raise RelayError(413, "Invalid request size.")
+            self._body_drained = True
             data = json.loads(self.rfile.read(length))
             json_bytes(data)
         except (ValueError, RecursionError):
@@ -756,7 +828,18 @@ class RelayHandler(BaseHTTPRequestHandler):
         return data
 
     def respond(self, status, kind, body, filename=None):
+        if not getattr(self, "_body_drained", False) and self.command in {"POST", "PUT"}:
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                length = 0
+            if 0 < length <= 65536:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
         self.send_response(status)
+        self.send_header("Connection", "close")
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -770,15 +853,32 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_tile(self, parts: list[str]) -> tuple[str, bytes, None]:
+        style = parts[3]
+        try:
+            z, x, y = int(parts[4]), int(parts[5][:-4].split("_")[0]), int(parts[5][:-4].split("_")[1])
+            tile_file = self.server.tile_cache.tile_path(style, z, x, y)
+        except (ValueError, IndexError):
+            raise RelayError(400, "Invalid map tile coordinates.") from None
+        if tile_file.is_file():
+            return "image/png", tile_file.read_bytes(), None
+        if self.server.live_network and (raw := self.server.tile_cache.fetch_tile(style, z, x, y)):
+            return "image/png", raw, None
+        raise RelayError(404, "Map tile unavailable.")
+
     def dispatch(self):
         if self.headers.get("Host", "").lower() not in self.server.hosts:
             raise RelayError(400, "Unknown relay host.")
         if not self.path.startswith("/"):
             raise RelayError(400, "Invalid request target.")
-        path = urlsplit(self.path, allow_fragments=False).path
-        if self.command == "GET" and path in {"/", "/inbox.js", "/inbox.css"}:
+        parsed = urlsplit(self.path, allow_fragments=False)
+        path = parsed.path
+        if self.command == "GET" and path in {"/", "/operator", "/hospital", "/ambulance", "/inbox.js", "/inbox.css"}:
             name, kind = {
                 "/": ("hospital_inbox.html", "text/html; charset=utf-8"),
+                "/operator": ("hospital_inbox.html", "text/html; charset=utf-8"),
+                "/hospital": ("hospital_inbox.html", "text/html; charset=utf-8"),
+                "/ambulance": ("hospital_inbox.html", "text/html; charset=utf-8"),
                 "/inbox.js": ("hospital_inbox.js", "text/javascript; charset=utf-8"),
                 "/inbox.css": ("hospital_inbox.css", "text/css; charset=utf-8"),
             }[path]
@@ -790,18 +890,34 @@ class RelayHandler(BaseHTTPRequestHandler):
                      if hmac.compare_digest(supplied, f"Bearer {token}".encode())), None)
         if role is None:
             self.server.record_auth_failure(client_ip)
+            self.server.store.record_login("unknown", "unauthorized", path, "FAILED", client_ip, "Invalid bearer token")
             raise RelayError(401, "Enter an authorized demo access token.")
         self.server.clear_auth_failures(client_ip)
         store = self.server.store
         parts = path.strip("/").split("/")
         if self.command == "GET" and parts == ["api", "session"]:
+            qs = parse_qs(parsed.query)
+            portal = (qs.get("portal") or ["unified"])[0]
+            client_tag = (qs.get("client") or ["web"])[0]
             if role == "sender":
+                if portal == "hospital":
+                    store.record_login("operator", "operator", f"/{portal}", "DENIED", client_ip,
+                                       "Operator token rejected on Hospital app")
+                    raise RelayError(403, "This is the Hospital Web App. Sign in with a Hospital Staff token.")
+                store.record_login("operator", "operator", f"/{portal}", "SUCCESS", client_ip,
+                                   f"112 Operator signed in ({client_tag})")
                 return "application/json", json_bytes({
                     "role": "operator", "actor": "operator", "label": "112 Operator Dispatch & Transfer Control",
                 }), None
             if role.startswith("ambulance:"):
                 unit_id = role.split(":", 1)[1]
+                if portal in {"operator", "hospital"}:
+                    store.record_login("ambulance", unit_id, f"/{portal}", "DENIED", client_ip,
+                                       f"Ambulance token rejected on /{portal}")
+                    raise RelayError(403, f"Use the Windows Ambulance App (or /ambulance) for {unit_id}.")
                 unit_obj = self.server.dispatch.find_unit(unit_id)
+                store.record_login("ambulance", unit_id, f"/{portal}", "SUCCESS", client_ip,
+                                   f"Ambulance {unit_id} connected ({client_tag})")
                 return "application/json", json_bytes({
                     "role": "ambulance",
                     "actor": unit_id,
@@ -810,6 +926,12 @@ class RelayHandler(BaseHTTPRequestHandler):
                     "crew": unit_obj.crew if unit_obj else "Paramedic Crew",
                     "label": f"Ambulance MDT · {unit_id}",
                 }), None
+            if portal == "operator":
+                store.record_login("hospital", role, f"/{portal}", "DENIED", client_ip,
+                                   "Hospital token rejected on Operator app")
+                raise RelayError(403, "This is the Operator Web App. Sign in with the Operator token.")
+            store.record_login("hospital", role, f"/{portal}", "SUCCESS", client_ip,
+                               f"{FACILITIES[role][0]} signed in ({client_tag})")
             return "application/json", json_bytes({
                 "role": "hospital", "actor": role, "facility": role,
                 "hospital": FACILITIES[role][0], "mode": FACILITIES[role][1],
@@ -827,17 +949,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             if self.command == "PUT" and parts == ["api", "ambulance", "live-encounter"]:
                 return "application/json", json_bytes(store.upsert_live_clinical(unit_id, self.payload())), None
             if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
-                style = parts[3]
-                try:
-                    z, x, y = int(parts[4]), int(parts[5][:-4].split("_")[0]), int(parts[5][:-4].split("_")[1])
-                    tile_file = self.server.tile_cache.tile_path(style, z, x, y)
-                except (ValueError, IndexError):
-                    raise RelayError(400, "Invalid map tile coordinates.") from None
-                if tile_file.is_file():
-                    return "image/png", tile_file.read_bytes(), None
-                if self.server.live_network and (raw := self.server.tile_cache.fetch_tile(style, z, x, y)):
-                    return "image/png", raw, None
-                raise RelayError(404, "Map tile unavailable.")
+                return self._serve_tile(parts)
             raise RelayError(404, "Route unavailable.")
 
         if parts[:2] == ["api", "operator"]:
@@ -848,25 +960,20 @@ class RelayHandler(BaseHTTPRequestHandler):
             if self.command == "POST" and parts == ["api", "operator", "dispatch"]:
                 return "application/json", json_bytes(self.server.handle_operator_action(self.payload())), None
             if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
-                style = parts[3]
-                try:
-                    z, x, y = int(parts[4]), int(parts[5][:-4].split("_")[0]), int(parts[5][:-4].split("_")[1])
-                    tile_file = self.server.tile_cache.tile_path(style, z, x, y)
-                except (ValueError, IndexError):
-                    raise RelayError(400, "Invalid map tile coordinates.") from None
-                if tile_file.is_file():
-                    return "image/png", tile_file.read_bytes(), None
-                if self.server.live_network and (raw := self.server.tile_cache.fetch_tile(style, z, x, y)):
-                    return "image/png", raw, None
-                raise RelayError(404, "Map tile unavailable.")
+                return self._serve_tile(parts)
             raise RelayError(404, "Route unavailable.")
 
-        if self.command == "GET" and parts == ["api", "inbox"]:
+        if parts[:2] == ["api", "inbox"]:
             if role not in FACILITIES:
                 raise RelayError(403, "Forbidden: hospital staff role required.")
-            payload = store.inbox(role)
-            payload["incoming_units"] = self.server.hospital_incoming_units(role)
-            return "application/json", json_bytes(payload), None
+            if self.command == "GET" and parts == ["api", "inbox"]:
+                payload = store.inbox(role)
+                payload["incoming_units"] = self.server.hospital_incoming_units(role)
+                payload["map_data"] = self.server.hospital_map_state(role)
+                payload["logins"] = store.recent_logins(30, actor=role)
+                return "application/json", json_bytes(payload), None
+            if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
+                return self._serve_tile(parts)
 
         if len(parts) not in {3, 4} or parts[0] != "api" or not re.fullmatch(r"[a-f0-9-]{36}", parts[2]):
             raise RelayError(404, "Route unavailable.")

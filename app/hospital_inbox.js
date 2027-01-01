@@ -55,6 +55,24 @@ const ambAutoDeliverBtn = document.querySelector("#amb-auto-deliver");
 const ambQueueTransferBtn = document.querySelector("#amb-queue-transfer");
 const ambCanvas = document.querySelector("#amb-map");
 const ambMapHud = document.querySelector("#amb-map-hud");
+const hospCanvas = document.querySelector("#hosp-map");
+const hospMapHud = document.querySelector("#hosp-map-hud");
+
+const PORTAL_MODE = window.location.pathname.startsWith("/operator") ? "operator"
+    : window.location.pathname.startsWith("/hospital") ? "hospital"
+    : window.location.pathname.startsWith("/ambulance") ? "ambulance" : "unified";
+
+if (PORTAL_MODE === "operator") {
+    pageTitle.textContent = "112 Operator Web App";
+    pageSubtitle.textContent = "Operator POV · Live CAD dispatch, ambulance clinical feed & login audit";
+    const t = document.querySelector("#signin-title");
+    if (t) t.textContent = "Operator Web App Sign-In";
+} else if (PORTAL_MODE === "hospital") {
+    pageTitle.textContent = "Hospital Staff Web App";
+    pageSubtitle.textContent = "Hospital POV · Incoming ambulance map, FHIR R4 / PDF receiving";
+    const t = document.querySelector("#signin-title");
+    if (t) t.textContent = "Hospital Web App Sign-In";
+}
 
 let token = "";
 let sessionInfo = null;
@@ -150,7 +168,7 @@ async function run(fn, silent = false) {
 }
 
 async function signIn() {
-    sessionInfo = await (await api("/api/session")).json();
+    sessionInfo = await (await api(`/api/session?portal=${PORTAL_MODE}&client=web-app`)).json();
     form.hidden = true;
     sessionBar.hidden = false;
     if (sessionInfo.role === "operator") {
@@ -179,7 +197,7 @@ async function signIn() {
         pageSubtitle.textContent = "RBAC Role: Hospital Staff · Incoming ambulance clinical handovers";
         rolePill.textContent = "ROLE · HOSPITAL STAFF (" + sessionInfo.mode.toUpperCase() + ")";
         await loadHospital();
-        startPolling(4000);
+        startPolling(2000);
     }
 }
 
@@ -284,6 +302,16 @@ function renderHospital() {
         return tr;
     }));
     hospIncomingCard.hidden = !incoming.length;
+
+    const hospLoginBody = document.querySelector("#hosp-login-body");
+    if (hospLoginBody) {
+        hospLoginBody.replaceChildren(...(data.logins || []).map(l => {
+            const tr = document.createElement("tr");
+            tr.append(el("td", l.at), el("td", l.actor), el("td", l.portal), el("td", l.status), el("td", l.client_ip), el("td", l.detail));
+            return tr;
+        }));
+    }
+    drawHospMap();
 
     const query = hospSearch.value.trim().toLowerCase();
     const filtered = list.filter(t => {
@@ -516,6 +544,17 @@ function renderOperator() {
         return tr;
     }));
 
+    // Login & Access Audit table
+    const loginsBody = document.querySelector("#op-logins-body");
+    if (loginsBody) {
+        loginsBody.replaceChildren(...(opState.logins || []).map(l => {
+            const tr = document.createElement("tr");
+            tr.append(el("td", l.at), el("td", l.role), el("td", l.actor), el("td", l.portal),
+                el("td", l.status), el("td", l.client_ip), el("td", l.detail));
+            return tr;
+        }));
+    }
+
     // Encounter & Facility selectors for Operator Transfer controls
     const prevEnc = opEncounterSelect.value;
     opEncounterSelect.replaceChildren();
@@ -629,6 +668,7 @@ function requestTile(style, z, x, y, rolePrefix = "operator") {
               tileBitmaps.set(key, bmp);
               if (!operatorDash.hidden) drawCadMap();
               if (!ambulanceDash.hidden) drawAmbMap();
+              if (!hospitalDash.hidden) drawHospMap();
           }
       }).catch(() => tilePending.delete(key));
 }
@@ -758,6 +798,29 @@ function drawCadMap() {
         selectedCallId,
         selectedHospitalId,
         hudText: `Zoom ${mapZoom} · Layer: ${d.tile_styles[mapStyle] || mapStyle} · Drag to pan, scroll to zoom`,
+    });
+}
+
+function drawHospMap() {
+    if (!latestHospitalData || !latestHospitalData.map_data || hospitalDash.hidden || !hospCanvas) return;
+    const m = latestHospitalData.map_data;
+    const style = m.map_style || mapStyle;
+    const routes = (m.ambulances || [])
+        .filter(u => u.route_points && u.route_points.length > 1)
+        .map(u => ({points: u.route_points, color: u.status === "Transporting" ? "#7dd3fc" : "#38bdf8", width: 4}));
+    renderMapCanvas(hospCanvas, hospMapHud, {
+        rolePrefix: "inbox",
+        style,
+        zoom: 13,
+        centerLat: m.center[0],
+        centerLon: m.center[1],
+        routes,
+        hospitals: m.hospitals || [],
+        calls: m.calls || [],
+        ambulances: m.ambulances || [],
+        selectedCallId: null,
+        selectedHospitalId: m.hospitals && m.hospitals[0] ? m.hospitals[0].hospital_id : null,
+        hudText: `Hospital Live Map · Layer: ${(m.tile_styles && m.tile_styles[style]) || style} · Incoming units: ${(m.ambulances || []).length}`,
     });
 }
 
@@ -967,7 +1030,11 @@ opSearch.addEventListener("keydown", ev => {
         run(() => operatorPost({action: "search", query: opSearch.value}));
     }
 });
-opMapStyle.addEventListener("change", () => { mapStyle = opMapStyle.value; drawCadMap(); });
+opMapStyle.addEventListener("change", () => {
+    mapStyle = opMapStyle.value;
+    drawCadMap();
+    run(() => operatorPost({action: "set_map_style", style: mapStyle}), true);
+});
 document.querySelector("#op-refresh-hosp").addEventListener("click", () => run(() => operatorPost({action: "refresh_hospitals"})));
 document.querySelector("#op-toggle-cad").addEventListener("click", () => run(() => operatorPost({action: "toggle_cad"})));
 document.querySelector("#op-new-call").addEventListener("click", () => run(() => operatorPost({action: "new_call"})));
@@ -989,6 +1056,7 @@ const tabGroups = [
     ["#tab-units", "#op-units-wrap"],
     ["#tab-hospitals", "#op-hospitals-wrap"],
     ["#tab-audit", "#op-audit-wrap"],
+    ["#tab-logins", "#op-logins-wrap"],
 ];
 tabGroups.forEach(([tabSel, wrapSel]) => {
     document.querySelector(tabSel).addEventListener("click", () => {
@@ -1014,41 +1082,6 @@ cadCanvas.addEventListener("wheel", ev => {
     ev.preventDefault();
     mapZoom = Math.min(17, Math.max(4, mapZoom + (ev.deltaY < 0 ? 1 : -1)));
     drawCadMap();
-    renderOperatorLiveClinical();
-}
-
-function renderOperatorLiveClinical() {
-    const container = document.querySelector("#op-live-clinical");
-    if (!container || !opState) return;
-    const feed = opState.live_clinical || [];
-    if (!feed.length) {
-        container.replaceChildren(el("p", "No live ambulance clinical extractions streamed yet. Narrate in the SecVerse Desktop ambulance app to stream live extractions here.", "muted"));
-        return;
-    }
-    container.replaceChildren(...feed.map(item => {
-        const box = el("div", null, "live-clinical-card");
-        const header = `${item.unit_id} · ${item.patient_id}`
-            + (item.call_id ? ` · ${item.call_id}` : "")
-            + ` (${item.status || "active"} · rev ${item.revision || 1})`;
-        box.append(el("h3", header));
-        box.append(el("p", `${item.confirmed_count || 0} confirmed · ${item.pending_count || 0} pending verification`
-            + (item.incident ? ` · ${item.incident}` : ""), "muted"));
-        if (item.allergies && item.allergies.length) {
-            box.append(el("p", "Allergies: " + item.allergies.map(a => a.text || a.allergen).filter(Boolean).join("; "), "accent-text"));
-        }
-        if (item.vitals && item.vitals.length) {
-            const strip = el("div", null, "vital-chips");
-            item.vitals.forEach(v => strip.append(el("span", `${v.label}: ${v.value} ${v.unit || ""}`.trim(), "vital-chip")));
-            box.append(strip);
-        }
-        const meds = (item.medications || []).map(m => `${m.label} ${m.dose || ""}${m.dose_unit || ""} ${m.route || ""} [${m.verification}]`.trim());
-        const procs = (item.procedures || []).map(p => `${p.label}${p.site ? " (" + [p.laterality, p.site].filter(Boolean).join(" ") + ")" : ""} [${p.verification}]`);
-        const fnds = (item.findings || []).map(f => `${f.label} (${f.assertion}) [${f.verification}]`);
-        if (meds.length) box.append(el("p", "Medications: " + meds.join(" · ")));
-        if (procs.length) box.append(el("p", "Procedures: " + procs.join(" · ")));
-        if (fnds.length) box.append(el("p", "Findings: " + fnds.join(" · ")));
-        return box;
-    }));
 }, {passive: false});
 cadCanvas.addEventListener("mousedown", ev => { dragOrigin = {x: ev.clientX, y: ev.clientY}; dragTarget = "operator"; });
 ambCanvas.addEventListener("wheel", ev => {

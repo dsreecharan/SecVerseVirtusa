@@ -107,8 +107,12 @@ class TransferPanel(QWidget):
     def build_inbox(self):
         inbox, layout = card()
         heading = QHBoxLayout()
-        heading.addWidget(label("Cloud portals (Operator · Ambulance MDT · Hospital)", "Section"), 1)
-        self.open_inbox_button = self.button("Open 3-role cloud portal", self.open_inbox)
+        heading.addWidget(label("Separate Web Apps (Operator POV · Hospital POV)", "Section"), 1)
+        self.open_operator_button = self.button("Open Operator Web App", lambda: self.open_portal("operator"))
+        self.open_hospital_button = self.button("Open Hospital Web App", lambda: self.open_portal("hospital"))
+        self.open_inbox_button = self.button("Open unified portal", self.open_inbox)
+        heading.addWidget(self.open_operator_button)
+        heading.addWidget(self.open_hospital_button)
         heading.addWidget(self.open_inbox_button)
         layout.addLayout(heading)
         if self.hospital_tokens or self.ambulance_tokens:
@@ -150,6 +154,18 @@ class TransferPanel(QWidget):
     def open_inbox(self):
         if not QDesktopServices.openUrl(self.inbox_url):
             self.inbox_feedback.setText(f"Open {self.inbox_url.toDisplayString()} in your browser.")
+            self.inbox_feedback.show()
+
+    def open_portal(self, portal: str):
+        tok = self.client.token if portal == "operator" else self.hospital_tokens.get("demo-fhir", "")
+        if tok:
+            QApplication.clipboard().setText(tok)
+        target = QUrl(self.client.url.rstrip("/") + f"/{portal}")
+        if not QDesktopServices.openUrl(target):
+            self.inbox_feedback.setText(f"Open {target.toDisplayString()} in your browser.")
+            self.inbox_feedback.show()
+        else:
+            self.inbox_feedback.setText(f"Opened /{portal} web app and copied {portal} token.")
             self.inbox_feedback.show()
 
     def copy_operator_token(self):

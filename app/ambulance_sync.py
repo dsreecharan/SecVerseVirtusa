@@ -149,6 +149,7 @@ class OfflineSyncOutbox:
         self.data = data
         data.mkdir(parents=True, exist_ok=True)
         self.path = data / "ambulance-sync.sqlite3"
+        self._session_logged: set[tuple[str, str]] = set()
         with self._tx() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS clinical_queue (
                 unit_id TEXT NOT NULL,
@@ -274,6 +275,14 @@ class OfflineSyncOutbox:
         try:
             with requests.Session() as session:
                 session.trust_env = False
+                session_key = (url.rstrip("/"), unit_id)
+                if session_key not in self._session_logged:
+                    sess_resp = session.get(
+                        url.rstrip("/") + "/api/session?portal=ambulance&client=windows-app",
+                        headers=headers, timeout=(2, 4), allow_redirects=False,
+                    )
+                    if sess_resp.status_code == 200:
+                        self._session_logged.add(session_key)
                 # 1) Push queued offline crew actions sequentially
                 with self._tx(write=False) as db:
                     actions = db.execute(
