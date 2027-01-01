@@ -67,6 +67,9 @@ const PORTAL_MODE = window.location.pathname.startsWith("/operator") ? "operator
     : window.location.pathname.startsWith("/hospital") ? "hospital"
     : window.location.pathname.startsWith("/ambulance") ? "ambulance" : "launcher";
 
+let token = "";
+let sessionInfo = null;
+
 function applyPortalChrome() {
     if (PORTAL_MODE === "launcher") {
         pageTitle.textContent = "SecVerse Edge · Role App Launcher";
@@ -106,8 +109,6 @@ function applyPortalChrome() {
 }
 applyPortalChrome();
 
-let token = "";
-let sessionInfo = null;
 let busy = false;
 let pollTimer = null;
 let hospFilter = "all";

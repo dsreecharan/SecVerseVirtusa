@@ -992,6 +992,7 @@ def test_clean_manual_startup_discards_stale_demo_simulation(tmp_path):
             op_h = {"Authorization": f"Bearer {auth['sender']}"}
             with requests.Session() as s:
                 s.trust_env = False
+                assert s.get(f"{url}/favicon.ico", timeout=5).status_code == 200
                 st = s.get(f"{url}/api/operator/state", headers=op_h, timeout=5).json()["dispatch"]
                 assert st["calls"] == []
                 assert all(u["status"] == "Available" and u["assigned_call_id"] is None for u in st["ambulances"])
@@ -1011,6 +1012,50 @@ def test_webapp_hidden_css_and_gmaps_ambulance_simulation(tmp_path):
     assert "[hidden] { display: none !important; }" in css_text
     html_text = (Path(__file__).resolve().parents[1] / "app" / "hospital_inbox.html").read_text(encoding="utf-8")
     assert "style=" not in html_text
+
+    import shutil
+    import subprocess
+    if node_bin := shutil.which("node"):
+        js_path = (Path(__file__).resolve().parents[1] / "app" / "hospital_inbox.js").as_posix()
+        probe = f"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync({js_path!r}, 'utf8');
+for (const pathname of ['/', '/operator', '/hospital', '/ambulance']) {{
+  const nodes = new Map();
+  const listeners = new Map();
+  const makeNode = (sel) => {{
+    if (!nodes.has(sel)) {{
+      listeners.set(sel, {{}});
+      nodes.set(sel, {{
+        sel, hidden: false, textContent: '', value: '', options: [],
+        dataset: {{ filter: 'all' }},
+        classList: {{ toggle() {{}}, add() {{}}, remove() {{}} }},
+        addEventListener(ev, fn) {{ (listeners.get(sel)[ev] ||= []).push(fn); }},
+        getContext() {{ return {{}}; }},
+        querySelector: makeNode, querySelectorAll() {{ return []; }},
+        append() {{}}, replaceChildren() {{}},
+      }});
+    }}
+    return nodes.get(sel);
+  }};
+  const ctx = {{
+    window: {{ location: {{ pathname }}, open() {{}}, addEventListener() {{}}, AudioContext: null, webkitAudioContext: null }},
+    document: {{ querySelector: makeNode, querySelectorAll: () => [makeNode('.tab')], createElement: () => makeNode('new'), addEventListener() {{}} }},
+    navigator: {{}}, sessionStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }},
+    setInterval: () => 1, clearInterval() {{}},
+    fetch: () => Promise.resolve({{ ok: true, json: () => ({{}}) }}),
+    AbortSignal: {{ timeout: () => ({{}}) }},
+    console, Set, Map, Math, Number, JSON, Object, Array, Date, Error, Promise,
+  }};
+  vm.runInNewContext(code, ctx, {{ filename: 'hospital_inbox.js' }});
+  if (!(listeners.get('#signin').submit && listeners.get('#signin').submit.length)) throw new Error('missing submit handler');
+  if (pathname === '/' && nodes.get('#portal-launcher').hidden) throw new Error('launcher hidden on /');
+  if (pathname !== '/' && (!nodes.get('#portal-launcher').hidden || nodes.get('#signin').hidden)) throw new Error('chrome wrong on ' + pathname);
+}}
+"""
+        res = subprocess.run([node_bin, "-e", probe], capture_output=True, text=True, check=False)
+        assert res.returncode == 0, res.stderr or res.stdout
 
     app = QApplication.instance() or QApplication([])
     assert app

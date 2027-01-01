@@ -1198,6 +1198,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                 "units": units,
                 "active_calls": active,
             }), None
+        if self.command == "GET" and path == "/favicon.ico":
+            return "image/x-icon", b"", None
         if self.command == "GET" and path in {"/", "/operator", "/hospital", "/ambulance", "/inbox.js", "/inbox.css"}:
             name, kind = {
                 "/": ("hospital_inbox.html", "text/html; charset=utf-8"),
