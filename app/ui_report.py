@@ -74,7 +74,7 @@ def paint_print_job(path: Path, printer: QPrinter) -> bool:
         for index in range(pages):
             if index and not printer.newPage():
                 break
-            image = pdf_image(path, 2.5, index)
+            image = pdf_image(path, 2.0, index)
             painter.save()
             viewport = painter.viewport()
             size = image.size().scaled(viewport.size(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -93,7 +93,13 @@ def print_pdf(path: Path) -> str:
     device = QPrinterInfo.defaultPrinter()
     if device.isNull():
         return "No default Windows printer is available. The handover PDF was saved locally."
-    printer = QPrinter(device, QPrinter.PrinterMode.HighResolution)
+    name = device.printerName()
+    if any(token in name.casefold() for token in ("microsoft print to pdf", "microsoft xps", "onenote", "fax")):
+        return f"Default printer is {name}. Your handover PDF is already saved locally."
+    if device.state() == QPrinter.PrinterState.Error:
+        return f"Default printer {name} is offline or unavailable. The handover PDF was saved locally."
+    printer = QPrinter(device, QPrinter.PrinterMode.ScreenResolution)
+    printer.setResolution(300)
     printer.setDocName("SecVerse handover")
     if not paint_print_job(path, printer):
         return "The printer reported a failure. The PDF was saved locally."

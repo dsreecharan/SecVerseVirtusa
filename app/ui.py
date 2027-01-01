@@ -192,7 +192,7 @@ class Window(QMainWindow):
         self.wake_timer.setSingleShot(True)
         self.wake_timer.timeout.connect(self.refresh_voice)
         self.documents = QThreadPool(self)
-        self.documents.setMaxThreadCount(1)
+        self.documents.setMaxThreadCount(2)
         self.documents.setExpiryTimeout(4000)
         self.worker = Worker(settings, listen, demonstration)
         self.setWindowTitle("SecVerse Edge — Clinical Command Center")

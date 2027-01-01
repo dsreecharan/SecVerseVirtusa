@@ -245,3 +245,26 @@ def test_a4_printing_preserves_source_on_missing_destination(workflow, tmp_path,
     printer.setOutputFileName(str(output))
     assert paint_print_job(source, printer)
     assert source.is_file() and output.is_file()
+
+
+def test_print_pdf_skips_virtual_and_offline_printers_fast(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
+    import app.ui_report as report_mod
+    from app.encounters import parse_intent
+
+    assert parse_intent("Print clinical report.") == "print"
+    assert parse_intent("Print the handover.") == "print"
+    assert parse_intent("Print summary.") == "print"
+
+    monkeypatch.setattr(QPrinterInfo, "defaultPrinter", staticmethod(
+        lambda: SimpleNamespace(isNull=lambda: False, printerName=lambda: "Microsoft Print to PDF",
+                                state=lambda: QPrinter.PrinterState.Idle)
+    ))
+    assert "already saved locally" in report_mod.print_pdf(tmp_path / "handover.pdf")
+
+    monkeypatch.setattr(QPrinterInfo, "defaultPrinter", staticmethod(
+        lambda: SimpleNamespace(isNull=lambda: False, printerName=lambda: "Canon TS3300",
+                                state=lambda: QPrinter.PrinterState.Error)
+    ))
+    assert "offline or unavailable" in report_mod.print_pdf(tmp_path / "handover.pdf")
