@@ -900,7 +900,7 @@ def _mix_siren_noise(speech_i16: np.ndarray, snr_db: float, sr: int = 16000) -> 
 
 
 def _canonicalize_asr(text: str) -> str:
-    s = text.casefold()
+    s = re.sub(r"(\d)(mg|mcg|ml|g|iu)\b", r"\1 \2", text.casefold())
     replacements = (
         (r"\bmillimeters of mercury\b|\bmmhg\b", "mmhg"),
         (r"\bbeats per minute\b|\bbpm\b", "bpm"),

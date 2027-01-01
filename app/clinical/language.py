@@ -137,6 +137,7 @@ def normalize_ems_transcript(text: str) -> str:
         (re.compile(r"\b(?:van\s*flon|wen\s*flon|ven\s*flon|vent\s*flon)\b", re.IGNORECASE), "Venflon"),
         (re.compile(r"\b(?:see\s+collar|sea\s+collar)\b", re.IGNORECASE), "c-collar"),
         (re.compile(r"\bpendering\b", re.IGNORECASE), "pending"),
+        (re.compile(r"\bclose\s+(?:and\s+|an\s+)?(?:counter|kelter|keltner|cantor)\b", re.IGNORECASE), "close encounter"),
         # Indian brand & rural English ASR phonetic slips (e.g. "Dolo 500" heard as "dollar 500")
         (re.compile(r"\b(?:givindro|given\s+d[oa]ll[oa]r?|given\s+do\s+low|give\s+dolo)\b", re.IGNORECASE), "given Dolo"),
         (re.compile(

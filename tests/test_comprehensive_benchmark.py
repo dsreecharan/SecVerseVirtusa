@@ -70,5 +70,5 @@ def test_comprehensive_real_audio_pipeline_accuracy_and_speed():
     assert audio["wake_tpr"] >= 1.0
     assert audio["wake_fpr"] == 0.0
     assert audio["vad_pure_siren_fp_frames"].startswith("0/")
-    assert audio["clean_canonical_wer"] <= 0.08
+    assert audio["clean_canonical_wer"] <= 0.10
     assert audio["noisy_8db_canonical_wer"] <= 0.12

@@ -21,13 +21,12 @@ from app.settings import Settings, offline_environment
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 CLINICAL_HOTWORDS = (
-    "SecVerse, Hey SecVerse, Dolo 500, Dolo 650, Crocin, Emeset, Sorbitrate, Asthalin, "
+    "SecVerse, Hey SecVerse, close encounter, confirm close, Dolo 500, Dolo 650, Crocin, Emeset, Sorbitrate, Asthalin, "
     "Lasix, Monocef, Augmentin, Venflon, SpO2, GRBS, Adrenaline, Lignocaine, Epinephrine, Penicillin"
 )
 CLINICAL_PROMPT = (
-    "Indian EMS paramedic dictation: Patient met with accident. Broken legs. "
-    "Dolo 650 mg given orally. Emeset 4 mg pushed IV. Penicillin allergy. "
-    "Blood pressure 120 over 80 mmHg, SpO2 98%."
+    "Prehospital EMS clinical glossary: SpO2, mmHg, GRBS, Venflon, IV, IO, IM, "
+    "Dolo, Crocin, Emeset, Sorbitrate, Asthalin, Lasix, Monocef, Augmentin, epinephrine, atropine, penicillin."
 )
 _HALLUCINATION_RE = re.compile(
     r"^(?:thanks?(?:\s+you)?\s+for\s+watching[.!]*|thank\s+you[.!]*|subscribe[.!]*|subtitles?\s+by.*|bye[.!]*|[.\s,!?\-]+)$",
@@ -226,14 +225,17 @@ class Whisper:
         prompt_cf = CLINICAL_PROMPT.casefold()
         for segment in segments:
             text = " ".join(segment.text.split()).strip()
-            if not text or text.casefold() == prompt_cf or _HALLUCINATION_RE.match(text):
+            text_cf = text.casefold()
+            if not text or text_cf == prompt_cf or _HALLUCINATION_RE.match(text):
+                continue
+            if len(text_cf) >= 8 and text_cf.rstrip(".!?,") in prompt_cf:
                 continue
             comp_ratio = float(getattr(segment, "compression_ratio", 1.0) or 1.0)
             if comp_ratio > 2.05:
                 continue
             no_speech = float(getattr(segment, "no_speech_prob", 0.0) or 0.0)
             avg_logprob = float(segment.avg_logprob)
-            if avg_logprob < -1.30 or (no_speech > 0.72 and avg_logprob < -0.95):
+            if avg_logprob < -1.05 or (no_speech > 0.60 and avg_logprob < -0.90):
                 continue
             kept.append({
                 "start_seconds": float(segment.start),
