@@ -11,7 +11,7 @@ class MicrophoneProcessing:
     def __init__(self):
         from pywebrtc_audio import AudioProcessor
 
-        self._hpf_sos = butter(2, 140.0, btype="highpass", fs=RATE, output="sos")
+        self._hpf_sos = butter(2, 85.0, btype="highpass", fs=RATE, output="sos")
         self._hpf_zi = sosfilt_zi(self._hpf_sos) * 0.0
         self.processor = AudioProcessor(
             sample_rate=RATE,

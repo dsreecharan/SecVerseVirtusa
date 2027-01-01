@@ -475,8 +475,12 @@ def observation_fields(clause: str) -> tuple[str | None, dict]:
     return None, {}
 
 
+_INCIDENT_ONLY_NOUNS = frozenset({"accident", "incident", "collision", "crash", "rta", "road traffic accident"})
+
+
 def extract_events(text: str, entities: list[Entity], reference: dict | None = None) -> list[dict]:
     events = []
+    seen_utterance_items: set[tuple[str, str, str]] = set()
     for start, end in points(text, entities):
         clause = text[start:end]
         evidence = [entity for entity in entities if start <= entity.start < entity.end <= end]
@@ -485,7 +489,11 @@ def extract_events(text: str, entities: list[Entity], reference: dict | None = N
         if metadata.get("category") in {"demographics", "allergies", "reaction", "pickup"}:
             candidates = []
         elif metadata.get("category") == "incident":
-            candidates = [item for item in candidates if item.kind != "observation"]
+            candidates = [
+                item for item in candidates
+                if item.kind != "observation"
+                and not (item.kind == "finding" and item.label.casefold().strip() in _INCIDENT_ONLY_NOUNS)
+            ]
             candidates.insert(0, Candidate("observation", label, start, end, metadata, "evidence-linked observation"))
         medicines = [item for item in candidates if item.kind == "medication"]
         if len(medicines) == 1:
@@ -513,6 +521,14 @@ def extract_events(text: str, entities: list[Entity], reference: dict | None = N
                 event["fields"] = {}
                 event["unresolved"] = ["medication identity"]
                 event["documentation_quality"] = "ambiguous"
+            dedupe_key = (
+                event["kind"],
+                event["label"].casefold(),
+                event["text"].rstrip(" .!?").casefold(),
+            )
+            if dedupe_key in seen_utterance_items:
+                continue
+            seen_utterance_items.add(dedupe_key)
             events.append(event)
     return events
 

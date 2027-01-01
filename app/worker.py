@@ -128,27 +128,27 @@ class Worker(QThread):
             self.segmenter = Segmenter(
                 self.service.vad,
                 self.settings.silence_seconds,
-                onset_frames=2,
-                start_threshold=0.56,
-                sustain_threshold=0.42,
-                min_voiced_frames=3,
-                min_rms=60.0,
-                adaptive_snr=1.35,
+                onset_frames=1,
+                start_threshold=0.52,
+                sustain_threshold=0.36,
+                min_voiced_frames=2,
+                min_rms=50.0,
+                adaptive_snr=1.22,
                 max_seconds=30.0,
                 long_silence_seconds=self.settings.long_silence_seconds,
                 long_utterance_seconds=1.8,
                 spectral_guard=True,
             )
-            self._fast_partial_enabled = (self.service.whisper.device == "cuda")
+            self._fast_partial_enabled = False
             self.standby_segmenter = Segmenter(
                 self.service.vad,
-                min(0.45, self.settings.silence_seconds),
-                onset_frames=2,
-                start_threshold=0.58,
-                sustain_threshold=0.45,
-                min_voiced_frames=5,
-                min_rms=60.0,
-                adaptive_snr=1.25,
+                min(0.42, self.settings.silence_seconds),
+                onset_frames=1,
+                start_threshold=0.54,
+                sustain_threshold=0.38,
+                min_voiced_frames=3,
+                min_rms=50.0,
+                adaptive_snr=1.20,
                 max_seconds=4.5,
                 emit_on_limit=True,
                 spectral_guard=True,
@@ -249,7 +249,7 @@ class Worker(QThread):
                 self.segmenter.vad = self.service.vad
                 if self.standby_segmenter:
                     self.standby_segmenter.vad = self.service.vad
-                self._fast_partial_enabled = (self.service.whisper.device == "cuda")
+                self._fast_partial_enabled = False
                 if self.capture and self.listen:
                     self.capture.resume_buffering()
                 self.ready.emit(summary)

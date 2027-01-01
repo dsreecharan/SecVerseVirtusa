@@ -179,8 +179,27 @@ class Whisper:
             gc.collect()
             self._load("cpu", "int8")
             segments = self._decode(samples)
-        return Transcript(" ".join(segment["text"] for segment in segments), segments,
+        deduped = self._dedupe_text(" ".join(segment["text"] for segment in segments))
+        return Transcript(deduped, segments,
                           round((time.perf_counter() - started) * 1000), f"{self.device} / {self.compute}")
+
+    @staticmethod
+    def _dedupe_text(text: str) -> str:
+        """Collapse immediate Whisper loop repetitions such as 'Broken legs. Broken legs.'."""
+        cleaned = " ".join((text or "").split()).strip()
+        if not cleaned:
+            return ""
+        parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", cleaned) if p.strip()]
+        out: list[str] = []
+        for p in parts:
+            key = re.sub(r"[^\w\s]", "", p).strip().casefold()
+            prev_key = re.sub(r"[^\w\s]", "", out[-1]).strip().casefold() if out else None
+            if key and key == prev_key:
+                continue
+            out.append(p)
+        joined = " ".join(out)
+        # Also catch comma/space-separated repeated short phrases ("Broken legs Broken legs")
+        return re.sub(r"\b(\w+(?:\s+\w+){0,3})[.!?,\s]+\1(?=$|[.!?,\s])", r"\1", joined, flags=re.I)
 
     def transcribe_partial(self, pcm: np.ndarray) -> str:
         """Fast greedy transcription pass over trailing active speech for live ChatGPT-style captions."""
@@ -202,23 +221,14 @@ class Whisper:
             "initial_prompt": CLINICAL_PROMPT,
             "no_speech_threshold": 0.72,
         }
-        if fast:
+        if fast or self.device == "cpu":
             kwargs.update({"beam_size": 1, "best_of": 1, "temperature": 0.0, "without_timestamps": True})
-        elif self.device == "cpu":
+        else:
             kwargs.update({
                 "beam_size": 1,
                 "best_of": 1,
                 "temperature": 0.0,
-                "repetition_penalty": 1.04,
-                "no_repeat_ngram_size": 4,
-                "without_timestamps": True,
-            })
-        else:
-            kwargs.update({
-                "beam_size": 2,
-                "best_of": 1,
                 "repetition_penalty": 1.05,
-                "no_repeat_ngram_size": 4,
                 "without_timestamps": True,
             })
         segments, _ = self.model.transcribe(samples, **kwargs)

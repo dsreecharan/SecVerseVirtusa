@@ -580,3 +580,21 @@ def test_wake_phrase_stays_armed_and_standby_fallback_works(workflow, tmp_path, 
     assert len(wakes) == 3
     assert worker.listening_until > monotonic()
     assert routed == ["Confirm close"]
+
+
+def test_whisper_dedupe_and_incident_no_duplicate_events():
+    from app.audio.models import Whisper
+    from app.clinical.events import extract_events
+    from app.clinical.models import Entity
+
+    assert Whisper._dedupe_text("Broken legs. Broken legs.") == "Broken legs."
+    assert Whisper._dedupe_text("Broken legs Broken legs") == "Broken legs"
+
+    events_broken = extract_events("Broken legs. Broken legs.", [])
+    assert len(events_broken) == 1
+    assert events_broken[0]["text"] == "Broken legs"
+
+    accident_ents = [Entity("finding", "CONDITION", "accident", 17, 25, "test", "test")]
+    events_acc = extract_events("Patient met with accident.", accident_ents)
+    assert len(events_acc) == 1
+    assert events_acc[0]["kind"] == "observation" and events_acc[0]["fields"]["category"] == "incident"

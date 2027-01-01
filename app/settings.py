@@ -66,8 +66,8 @@ class Settings:
     continuous_conversation: bool = True
     barge_in: bool = True
     bystander_filter: bool = True
-    silence_seconds: float = 0.55
-    long_silence_seconds: float = 0.90
+    silence_seconds: float = 0.42
+    long_silence_seconds: float = 0.68
     follow_up_seconds: float = 12
     encounter_listen_seconds: float = 45
     simulator_scenario: str = "transport-demo"
