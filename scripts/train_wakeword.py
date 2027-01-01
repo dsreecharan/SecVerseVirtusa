@@ -25,7 +25,13 @@ from scipy.signal import butter, lfilter, resample_poly
 from app.audio.capture import Capture
 from app.audio.models import RATE
 from app.settings import Settings
-from scripts.ambulance_noise import diesel_cabin_noise, siren_wail, wind_air_blast
+from scripts.ambulance_noise import (
+    diesel_cabin_noise,
+    indian_traffic_horn_noise,
+    monsoon_rain_wind_noise,
+    siren_wail,
+    wind_air_blast,
+)
 
 CLIP_SAMPLES = RATE * 2  # 32,000 samples -> exactly 16 x 96 openWakeWord embedding frames.
 
@@ -310,6 +316,34 @@ def make_clip(
     return np.clip(canvas, -32768, 32767).astype(np.int16)
 
 
+def load_indian_noise_tar(tar_path: Path | None, max_files: int = 50) -> list[np.ndarray]:
+    if not tar_path or not tar_path.is_file():
+        return []
+    import tarfile
+
+    clips: list[np.ndarray] = []
+    with tarfile.open(tar_path) as tf:
+        members = [m for m in tf.getmembers() if m.name.endswith(".wav")][:max_files]
+        for member in members:
+            raw = tf.extractfile(member).read()
+            try:
+                with wave.open(io.BytesIO(raw), "rb") as w:
+                    rate = w.getframerate()
+                    ch = w.getnchannels()
+                    pcm = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+                    if ch > 1:
+                        pcm = pcm[::ch]
+                res = resample_to_16k(pcm, rate)
+                for off in range(0, max(1, len(res) - CLIP_SAMPLES + 1), RATE):
+                    seg = res[off:off + CLIP_SAMPLES]
+                    if len(seg) < CLIP_SAMPLES:
+                        seg = np.pad(seg, (0, CLIP_SAMPLES - len(seg)))
+                    clips.append(seg)
+            except Exception:
+                continue
+    return clips
+
+
 def download_training_voices(cache_dir: Path) -> list[tuple[str, PiperVoice, int]]:
     cache_dir.mkdir(parents=True, exist_ok=True)
     loaded = []
@@ -317,10 +351,15 @@ def download_training_voices(cache_dir: Path) -> list[tuple[str, PiperVoice, int
         onnx_path = hf_hub_download("rhasspy/piper-voices", rel_onnx, local_dir=cache_dir)
         hf_hub_download("rhasspy/piper-voices", rel_onnx + ".json", local_dir=cache_dir)
         loaded.append((Path(rel_onnx).stem, PiperVoice.load(onnx_path, config_path=onnx_path + ".json"), n_spk))
+    en_in_rel = "en_IN-dataset=spicor-english-base=ljspeech-epochs=1089.onnx"
+    en_in_onnx = hf_hub_download("navgurukul-ai-labs/text-to-speech-en-IN-piper", en_in_rel, local_dir=cache_dir)
+    hf_hub_download("navgurukul-ai-labs/text-to-speech-en-IN-piper", en_in_rel + ".json", local_dir=cache_dir)
+    loaded.append(("en_IN-spicor-medium", PiperVoice.load(en_in_onnx, config_path=en_in_onnx + ".json"), 1))
     return loaded
 
 
-def build_dataset(settings: Settings, cache_dir: Path, capture_room: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def build_dataset(settings: Settings, cache_dir: Path, capture_room: bool,
+                  indian_noise_tar: Path | None = None) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
     rng = np.random.default_rng(42)
     voices: list[tuple[str, PiperVoice, int]] = [
         ("en_US-lessac-medium", PiperVoice.load(
@@ -330,8 +369,10 @@ def build_dataset(settings: Settings, cache_dir: Path, capture_room: bool) -> tu
         *download_training_voices(cache_dir),
     ]
 
-    print("Collecting room noise samples...", flush=True)
+    print("Collecting room & Indian street noise samples...", flush=True)
     noise_pool = capture_room_noise(2.0) if capture_room else []
+    indian_noise_pool = load_indian_noise_tar(indian_noise_tar, max_files=50)
+    noise_pool.extend(indian_noise_pool)
 
     # Synthesize base clips grouped by speaker ID for clean speaker-disjoint train/val split
     pos_by_spk: dict[str, list[np.ndarray]] = {}
@@ -399,17 +440,21 @@ def build_dataset(settings: Settings, cache_dir: Path, capture_room: bool) -> tu
                 target_clips.append(make_clip(rng, aug, align_end=(j % 2 == 0), noise_pool=noise_pool))
                 target_labels.append(0.0)
 
-    # Pure disturbance / ambulance siren / wind / diesel / room noise negatives in both splits
-    for _ in range(1300):
+    # Pure disturbance / ambulance siren / wind / diesel / Indian horn & monsoon / room noise negatives in both splits
+    for _ in range(1600):
         t = rng.random()
-        if t < 0.22 and noise_pool:
+        if t < 0.28 and noise_pool:
             bg = noise_pool[int(rng.integers(0, len(noise_pool)))].astype(np.float32) * float(rng.uniform(0.3, 1.8))
             clip = np.clip(bg, -32768, 32767).astype(np.int16)
-        elif t < 0.45:
+        elif t < 0.44:
             amp = float(rng.uniform(120.0, 4500.0))
             s = siren_wail(CLIP_SAMPLES, rng, yelp=(rng.random() < 0.5)) + 0.3 * diesel_cabin_noise(CLIP_SAMPLES, rng)
             clip = np.clip(s * amp, -32768, 32767).astype(np.int16)
-        elif t < 0.65:
+        elif t < 0.60:
+            amp = float(rng.uniform(120.0, 4500.0))
+            h = indian_traffic_horn_noise(CLIP_SAMPLES, rng) + 0.4 * monsoon_rain_wind_noise(CLIP_SAMPLES, rng)
+            clip = np.clip(h * amp, -32768, 32767).astype(np.int16)
+        elif t < 0.72:
             amp = float(rng.uniform(120.0, 4500.0))
             w = wind_air_blast(CLIP_SAMPLES, rng) + 0.4 * diesel_cabin_noise(CLIP_SAMPLES, rng)
             clip = np.clip(w * amp, -32768, 32767).astype(np.int16)
@@ -446,9 +491,10 @@ def build_dataset(settings: Settings, cache_dir: Path, capture_room: bool) -> tu
     return (x_train, y_train), (x_val, y_val)
 
 
-def train_and_export(settings: Settings, cache_dir: Path, out_path: Path, capture_room: bool) -> dict:
+def train_and_export(settings: Settings, cache_dir: Path, out_path: Path, capture_room: bool,
+                     indian_noise_tar: Path | None = None) -> dict:
     torch.manual_seed(42)
-    (x_train, y_train), (x_val, y_val) = build_dataset(settings, cache_dir, capture_room)
+    (x_train, y_train), (x_val, y_val) = build_dataset(settings, cache_dir, capture_room, indian_noise_tar=indian_noise_tar)
 
     pos_count = float((y_train == 1.0).sum())
     neg_count = float((y_train == 0.0).sum())
@@ -544,8 +590,10 @@ def main() -> int:
     parser.add_argument("--cache-dir", type=Path, default=Path(os.environ.get("TEMP", ".")) / "secverse_tts_train")
     parser.add_argument("--output", type=Path, default=Settings.local().models / "wakeword" / "hey_secverse_v0.1.onnx")
     parser.add_argument("--no-room-noise", action="store_true")
+    parser.add_argument("--indian-noise-tar", type=Path, default=None)
     args = parser.parse_args()
-    train_and_export(Settings.local(), args.cache_dir, args.output, capture_room=not args.no_room_noise)
+    train_and_export(Settings.local(), args.cache_dir, args.output, capture_room=not args.no_room_noise,
+                     indian_noise_tar=args.indian_noise_tar)
     return 0
 
 

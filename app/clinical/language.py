@@ -138,6 +138,7 @@ def normalize_ems_transcript(text: str) -> str:
         (re.compile(r"\b(?:see\s+collar|sea\s+collar)\b", re.IGNORECASE), "c-collar"),
         (re.compile(r"\bpendering\b", re.IGNORECASE), "pending"),
         (re.compile(r"\bperacet[ae]mol\b|\bparacet[ae]mal\b", re.IGNORECASE), "paracetamol"),
+        (re.compile(r"\b(given|administered|taken|took)\s+only\b(?=[,.;!?\s]*$|\s+(?:and|then|but)\b)", re.IGNORECASE), r"\1 orally"),
         (re.compile(r"\bnalox\s*zone\b|\bna\s+lock\s+zone\b", re.IGNORECASE), "naloxone"),
         (re.compile(r"\bam\s+bu\s+bag\b|\bambou\s+bag\b", re.IGNORECASE), "ambu bag"),
         (re.compile(r"\bDolo\s+650\b(?!\s*mg)", re.IGNORECASE), "Dolo 650 mg"),

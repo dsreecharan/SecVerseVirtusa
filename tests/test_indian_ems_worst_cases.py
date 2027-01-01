@@ -52,6 +52,7 @@ def test_indian_ems_medications_vitals_procedures_and_slips(ems):
         ("Lignocaine 20 mg pushed intravenously.", "lidocaine", "intravenous", "20"),
         ("Paracetamol 500 mg given orally.", "acetaminophen", "oral", "500"),
         (normalize_ems_transcript("Dolo 650 given orally."), "acetaminophen", "oral", "650"),
+        (normalize_ems_transcript("Paracetamol, 500 mg given only."), "acetaminophen", "oral", "500"),
         ("Emeset 4 mg pushed IV.", "ondansetron", "intravenous", "4"),
         ("Asthalin 2.5 mg given by nebulisation.", "albuterol", "inhalation", "2.5"),
         ("Sorbitrate 5 mg given sublingually.", "isosorbide dinitrate", "sublingual", "5"),

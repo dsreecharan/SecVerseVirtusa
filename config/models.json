@@ -67,11 +67,11 @@
     }
   },
   {
-    "source": "SecVerse / hey_secverse_v0.1 (synthetic multi-speaker Piper + SAPI)",
+    "source": "SecVerse / hey_secverse_v0.1 (synthetic multi-speaker Piper + en_IN + SAPI)",
     "revision": "v0.1",
     "license": "Project local model",
     "files": {
-      "wakeword/hey_secverse_v0.1.onnx": "7e845955206eca63646585df018272ff72dbc8812eaf9a0b76799a145d72d3dd"
+      "wakeword/hey_secverse_v0.1.onnx": "ad398af1b27047cb9f727d4e2da3bd70729de21cac473ad75e6d3185c58464c3"
     }
   }
 ]
