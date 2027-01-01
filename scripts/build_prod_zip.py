@@ -11,25 +11,16 @@ INCLUDED_DIRS = (
     "assets",
     "config",
     "deploy",
-    "docs",
     "scripts",
-    "tests",
 )
 
 INCLUDED_ROOT_FILES = (
-    "Complete Setup.bat",
     "Setup SecVerse.bat",
     "Run SecVerse.bat",
-    "Run Diagnostics.bat",
-    "Run Tests.bat",
-    "Package SecVerse.bat",
-    "Export Prod Zip.bat",
-    "SecVerse.spec",
+    "SETUP_AND_RUN.txt",
     "requirements.txt",
     "requirements-handover-relay.txt",
-    "pytest.ini",
     "README.md",
-    "SETUP_AND_RUN.txt",
 )
 
 EXCLUDED_PARTS = frozenset({
@@ -49,11 +40,30 @@ EXCLUDED_PARTS = frozenset({
     ".hf_cache",
 })
 
+EXCLUDED_SCRIPTS = frozenset({
+    "fetch_global_medical_datasets.py",
+    "generate_1cr_ems_corpus.py",
+    "phase2_eval.py",
+    "phase2_latency.py",
+    "phase3_audio_queue.py",
+    "phase3_stability.py",
+    "record_phase2.py",
+    "trace_clinical.py",
+    "trace_evaluation_failures.py",
+    "train_global_clinical_models.py",
+    "train_indian_ems.py",
+    "train_wakeword.py",
+    "benchmark_suite.py",
+    "evaluate.py",
+})
+
 EXCLUDED_SUFFIXES = (".pyc", ".pyo", ".sqlite", ".sqlite3", ".sqlite3-wal", ".sqlite3-shm", ".log", ".zip")
 
 
 def _should_include(rel_path: Path) -> bool:
     if any(part in EXCLUDED_PARTS for part in rel_path.parts):
+        return False
+    if len(rel_path.parts) >= 2 and rel_path.parts[0] == "scripts" and rel_path.name in EXCLUDED_SCRIPTS:
         return False
     if rel_path.name.endswith(EXCLUDED_SUFFIXES):
         return False
@@ -62,8 +72,8 @@ def _should_include(rel_path: Path) -> bool:
     return True
 
 
-def build_prod_zip(output_path: Path, *, source_root: Path = ROOT, top_folder: str = "SecVerse-Edge-Prod") -> tuple[Path, int, int]:
-    """Package clean source-only production build zip with turnkey setup scripts."""
+def build_prod_zip(output_path: Path, *, source_root: Path = ROOT, top_folder: str = "SecVerse-Edge") -> tuple[Path, int, int]:
+    """Package clean source-only production build zip with only Setup and Run scripts."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     files: list[tuple[Path, str]] = []
 

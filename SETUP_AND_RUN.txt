@@ -1,28 +1,27 @@
 ====================================================================
-  SECVERSE EDGE — PRODUCTION SOURCE BUILD QUICK START
+  SECVERSE EDGE — QUICK START (ONLY 2 SCRIPTS TO KNOW)
 ====================================================================
 
-1. PREREQUISITES (Fresh Windows x64 PC)
-   - Windows 10 / 11 (x64)
-   - 64-bit Python 3.11 installed (from python.org, with "Add to PATH")
-   - ~4 GB free disk space + Internet connection (only needed during Setup)
+PREREQUISITES (Fresh Windows x64 PC):
+  - Windows 10 / 11 (x64)
+  - 64-bit Python 3.11 (from python.org, with "Add to PATH")
+  - ~4 GB free disk space + Internet (only needed once for Setup)
 
-2. FIRST-TIME AUTOMATIC SETUP (One Click)
-   - Double-click:  Complete Setup.bat
-   - It automatically:
-       [1/5] Creates .venv and installs all pinned Python packages
-       [2/5] Downloads & SHA-256 verifies all 8 offline AI models (~2.03 GB):
-             - Whisper Large-v3-Turbo ASR + 4x Clinical NER (INT8 ONNX)
-             - Custom "Hey SecVerse" Wake Word + Silero VAD + Piper TTS
-       [3/5] Initializes encrypted DPAPI + AES-256-GCM SQLite storage,
-             provisions 3-role cloud tokens, and validates RxNorm/global catalogs
-       [4/5] Pre-caches offline map sector tiles
-       [5/5] Runs offline network-blocked model diagnostics & creates
-             a "SecVerse Edge" Desktop shortcut
+STEP 1 — SETUP (First Time Only):
+  Double-click:  Setup SecVerse.bat
 
-3. DAILY USE (100% Offline Capable)
-   - Double-click:  Run SecVerse.bat   (or the Desktop shortcut)
-   - Open Settings -> Web Portals & Handover inside the desktop app to copy
-     Operator or Hospital access tokens and launch /operator or /hospital.
-   - Say "Hey SecVerse" -> "Start a new encounter" to begin hands-free charting.
+  This automatically:
+    [1/5] Creates .venv and installs all pinned Python dependencies
+    [2/5] Downloads & SHA-256 verifies all 8 offline AI models (~2.03 GB)
+    [3/5] Initializes encrypted DPAPI + AES-256-GCM storage, provisions
+          3-role cloud tokens, and checks medical drug/procedure catalogs
+    [4/5] Pre-caches offline map sector tiles
+    [5/5] Creates a Desktop shortcut and verifies offline AI readiness
+
+STEP 2 — RUN (Every Day, 100% Offline Capable):
+  Double-click:  Run SecVerse.bat   (or the "SecVerse Edge" Desktop icon)
+
+  - In the app: Settings -> Web Portals & Handover lets you copy tokens
+    and open the /operator (112 CAD) and /hospital (ED) Web Portals.
+  - Say "Hey SecVerse" -> "Start a new encounter" to chart hands-free.
 ====================================================================

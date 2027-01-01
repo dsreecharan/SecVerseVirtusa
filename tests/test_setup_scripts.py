@@ -86,39 +86,40 @@ def test_provision_models_downloads_missing_and_verifies_hashes(tmp_path, monkey
     assert not (models_root / ".hf_cache").exists()
 
 
-def test_complete_setup_batch_script_structure():
+def test_only_two_root_batch_scripts_and_complete_setup_structure():
     root = Path(__file__).resolve().parents[1]
-    bat = root / "Complete Setup.bat"
-    text = bat.read_text(encoding="utf-8")
-    assert "Setup SecVerse.bat" in text
-    assert "scripts.download_models" in text
-    assert "scripts.provision_cloud" in text
-    assert "Run Diagnostics.bat" in text
-    assert "Run SecVerse.bat" in text
-    assert len(_manifest_hashes()) == 10
+    bat_files = sorted(p.name for p in root.glob("*.bat"))
+    assert bat_files == ["Run SecVerse.bat", "Setup SecVerse.bat"]
 
     setup_text = (root / "Setup SecVerse.bat").read_text(encoding="utf-8")
     assert "requirements.txt" in setup_text
     assert "py -3.11" in setup_text
     assert "sys.version_info[:2]==(3,11)" in setup_text
+    assert "scripts.download_models" in setup_text
+    assert "scripts.provision_cloud" in setup_text
+    assert "app.diagnostics" in setup_text
+    assert "Run SecVerse.bat" in setup_text
+    assert len(_manifest_hashes()) == 10
 
 
-def test_build_prod_zip_excludes_heavy_weights_and_includes_setup(tmp_path):
+def test_build_prod_zip_excludes_heavy_weights_and_has_two_scripts(tmp_path):
     from zipfile import ZipFile
     from scripts.build_prod_zip import build_prod_zip
 
     out_zip = tmp_path / "SecVerse-Edge-Prod-test.zip"
     path, count, raw_bytes = build_prod_zip(out_zip)
     assert path.is_file()
-    assert count > 50 and raw_bytes > 0
+    assert count > 40 and raw_bytes > 0
     with ZipFile(path, "r") as zf:
         names = set(zf.namelist())
-        assert "SecVerse-Edge-Prod/Complete Setup.bat" in names
-        assert "SecVerse-Edge-Prod/Setup SecVerse.bat" in names
-        assert "SecVerse-Edge-Prod/Run SecVerse.bat" in names
-        assert "SecVerse-Edge-Prod/SETUP_AND_RUN.txt" in names
-        assert "SecVerse-Edge-Prod/app/main.py" in names
-        assert "SecVerse-Edge-Prod/assets/wakeword/hey_secverse_v0.1.onnx" in names
-        assert "SecVerse-Edge-Prod/config/models.json" in names
-        assert not any("/.venv/" in n or "/models/" in n or "/data/" in n or "/__pycache__/" in n for n in names)
+        zip_bats = sorted(n for n in names if n.endswith(".bat"))
+        assert zip_bats == [
+            "SecVerse-Edge/Run SecVerse.bat",
+            "SecVerse-Edge/Setup SecVerse.bat",
+        ]
+        assert "SecVerse-Edge/SETUP_AND_RUN.txt" in names
+        assert "SecVerse-Edge/app/main.py" in names
+        assert "SecVerse-Edge/assets/wakeword/hey_secverse_v0.1.onnx" in names
+        assert "SecVerse-Edge/config/models.json" in names
+        assert not any("/.venv/" in n or "/models/" in n or "/data/" in n or "/__pycache__/" in n or "/tests/" in n for n in names)
         assert not any(n.endswith((".pyc", ".sqlite3", ".log")) for n in names)
