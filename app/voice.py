@@ -117,7 +117,6 @@ class VoiceService:
                 self.whisper.fallback_reason = str(error)
 
         import onnxruntime as ort
-        import torch
 
         has_ort_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
         target_vad_provider = "CUDA" if (new_settings.execution_mode == "gpu" and has_ort_cuda) else "CPU"
@@ -126,7 +125,7 @@ class VoiceService:
 
         self._clinical_ready.wait(timeout=30.0)
         if self.models is not None:
-            want_clinical_cuda = new_settings.execution_mode == "gpu" and torch.cuda.is_available()
+            want_clinical_cuda = new_settings.execution_mode == "gpu" and has_ort_cuda
             target_clinical_dev = "cuda" if want_clinical_cuda else "cpu"
             if getattr(self.models, "device", "cpu") != target_clinical_dev:
                 notify(f"Moving clinical NER models to {target_clinical_dev.upper()}…")
@@ -137,8 +136,8 @@ class VoiceService:
                 self.models = ClinicalModels(new_settings)
             else:
                 self.models.gpu_note = (
-                    "Clinical NER running on CPU (PyTorch CPU runtime installed)"
-                    if new_settings.execution_mode == "gpu" and not torch.cuda.is_available()
+                    "Clinical NER running INT8 ONNX on CPU (CPU ONNX Runtime installed)"
+                    if new_settings.execution_mode == "gpu" and not has_ort_cuda
                     else ""
                 )
         return self.hardware_summary()
@@ -199,13 +198,6 @@ class VoiceService:
             if hasattr(self, attr):
                 setattr(self, attr, None)
         gc.collect()
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:
-            pass
 
     def export(self, encounter_id: str | None = None) -> Export:
         target = encounter_id or self.encounters.last_id

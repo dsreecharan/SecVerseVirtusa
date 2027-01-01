@@ -12,7 +12,7 @@
     "revision": "f7acc9e280a6b4227261efd148a758669b79c599",
     "license": "Apache-2.0",
     "files": {
-      "clinical/medication-ner/model.safetensors": "b780e3504607812add95e6fafa15d5deab308f64447f9df4a206918756b7a2af"
+      "clinical/medication-ner/model.int8.onnx": "0e82e933b713f62c0f8461cb9acb7e7026283ce2bd519dbd7e3a8554d85c743c"
     }
   },
   {
@@ -20,16 +20,15 @@
     "revision": "0894325ca11fd3a024b9cfd674c0cd62873eebd1",
     "license": "Apache-2.0",
     "files": {
-      "clinical/procedure-ner/model.safetensors": "fd07016ba8b79a9a017263e738be167b1f322bc5e11661323291ae4e172cd72e"
+      "clinical/procedure-ner/model.int8.onnx": "cef52c1507bb25d9bf09124c9b78f0a4ba4dc9dc60122e16b8c9590518452cf4"
     }
   },
   {
     "source": "genzeonplatform/healthcare-brain-clinical-findings-ner",
-    "revision": "cc1df017a22680c625d47ae138f4e0b494bdb523",
+    "revision": "cc1df017a22680c625d47ae138f4e0b94bdb523",
     "license": "Apache-2.0",
     "files": {
-      "clinical/findings-ner/ner/model": "9188e4ca727b6bfd371f3832bcacb771647694007299a8be2508aad684925127",
-      "clinical/findings-ner/transformer/model": "805682543a17e71f56c3a722a82dbfd98bd685f3392754e867faa83d7ee2b178"
+      "clinical/findings-ner/model.int8.onnx": "f0281148be0cf1e0a4f483c5872f947185786123a3bbe15b13afe9e16b908eea"
     }
   },
   {
@@ -37,7 +36,7 @@
     "revision": "1cd59503b235a4212c1e41ff0e2436ba0588028e",
     "license": "Apache-2.0",
     "files": {
-      "clinical/vitals-ner/model.safetensors": "3d1d90e59f9dc96eefa5ae333bee27cb931a9fe746533a2923dcfe6e50573b67"
+      "clinical/vitals-ner/model.int8.onnx": "79602da2f21ac25b9a4d5030d8fb6de697a78a38534631f6346e42f86efa1952"
     }
   },
   {
