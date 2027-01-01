@@ -29,7 +29,7 @@ ALIASES = {
               "begin encounter", "begin patient documentation", "start a patient record", "begin documentation",
               "open a fresh patient chart", "open fresh patient chart", "open a new patient chart",
               "open new patient chart", "open a patient chart", "open patient chart", "open a fresh chart",
-              "open fresh chart", "open new chart", "open chart", "new encounter", "new patient chart",
+              "open fresh chart", "open new chart", "open chart", "open the chart", "new encounter", "new patient chart",
               "start a fresh patient chart", "create a new encounter", "create new encounter"},
     "pause": {"pause documentation", "pause encounter", "pause"},
     "resume": {"resume documentation", "resume encounter", "resume"},
@@ -40,7 +40,7 @@ ALIASES = {
     "confirm": {"confirm", "confirm that", "confirm it", "confirm that entry", "confirm the entry", "confirm entry",
                 "confirm one", "confirm one entry", "confirm this", "confirm this entry",
                 "confirmed", "that's correct", "thats correct", "that is correct", "that's right", "thats right",
-                "that is right", "yes", "yeah", "approve", "approve that", "looks good"},
+                "that is right", "yes", "yeah", "approve", "approve that", "looks good", "do confirm"},
     "confirm_last": {"confirm previous", "confirm previous entry", "confirm the previous entry",
                      "confirm last", "confirm last entry", "confirm the last entry",
                      "confirm latest", "confirm latest entry", "confirm the latest entry"},
@@ -71,7 +71,7 @@ ALIASES = {
               "close and counter", "close counter", "close an encounter",
               "end encounter", "end the encounter", "end this encounter",
               "finish encounter", "finish the encounter", "finish this encounter",
-              "close patient chart", "close the chart"},
+              "close patient chart", "close the chart", "close the patient chart"},
     "close_confirm": {"confirm close", "confirm closed", "confirmed close",
                       "confirm encounter closure", "confirm close encounter", "close confirm"},
     "cancel_close": {"cancel close", "cancel encounter closure", "keep open"},
@@ -133,7 +133,11 @@ INLINE_ENTRY_CORRECTION = re.compile(
 
 def parse_intent(text: str) -> str | None:
     normalized = re.sub(r"[^\w\s']", " ", text.casefold().replace("’", "'"))
-    normalized = " ".join(normalized.split()).removesuffix(" please").strip()
+    normalized = " ".join(normalized.split())
+    if normalized.endswith(" please"):
+        normalized = normalized[:-7].strip()
+    elif normalized.endswith(" pleas"):
+        normalized = normalized[:-6].strip()
     candidates = [normalized]
     stripped = normalized
     for _ in range(3):

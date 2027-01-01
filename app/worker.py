@@ -30,8 +30,11 @@ _CLINICAL_OR_COMMAND_HINT = (
     "pain", "gcs", "glasgow", "glucose", "weight", "mg", "mcg", "ml", "mmhg",
     "bpm", "iv", "io", "oral", "intranasal", "intravenous", "intraosseous",
     "tourniquet", "splint", "airway", "intubation", "decompression", "bandage",
-    "epinephrine", "aspirin", "naloxone", "narcan", "midazolam", "fentanyl",
-    "morphine", "ondansetron", "albuterol", "salbutamol", "nitroglycerin", "lidocaine",
+    "epinephrine", "adrenaline", "noradrenaline", "aspirin", "naloxone", "narcan",
+    "midazolam", "fentanyl", "morphine", "ondansetron", "albuterol", "salbutamol",
+    "nitroglycerin", "sorbitrate", "lidocaine", "lignocaine", "paracetamol", "dolo",
+    "pantoprazole", "furosemide", "lasix", "venflon", "grbs", "rbs", "cbg", "bp",
+    "done", "put", "percentage", "collar", "nebulization", "nebulisation",
     "allergy", "allergies", "chest", "shoulder", "leg", "arm", "wrist", "ankle",
     "head", "neck", "patient", "incident", "age", "name", "bleeding", "breathing",
 )

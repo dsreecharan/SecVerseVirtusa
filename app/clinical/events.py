@@ -16,6 +16,7 @@ SITE = (r"shoulder|wrist|forearm|upper arm|elbow|hand|ankle|foot|toe|knee|thigh|
 SEVERITY = r"mild|moderate|severe"
 ACTION = re.compile(r"\b(?:gave|give|given|administer\w*|receiv\w+|pushed|bolused|infused|hung|"
                     r"performed|placed|appl(?:y|ied)|inserted|started|completed|delivered|established|withheld|"
+                    r"done|put|cannulated|"
                     r"consider\w*|attempt\w*|plan\w*|decompressed|packed|ventilated|shocked|paced|immobilized|extricated|secured)\b", re.I)
 REPORT = re.compile(r"\b(?:denies|reports|states|notes|complains|reported|shows|observed)\b", re.I)
 FINDING_MODIFIERS = {"worse", "worsened", "better", "easier", "improved", "mild", "moderate", "severe"}
@@ -26,7 +27,7 @@ HISTORY = re.compile(r"\b(?:previously|yesterday|last night|history of|medical h
 UNCERTAIN = re.compile(r"\b(?:might|may|possible|possibly|suspect(?:ed)?|unclear|if|cannot rule out)\b", re.I)
 PLANNED = re.compile(r"\b(?:plan(?:ned|ning|s)?|will|should|intend(?:s)?|consider(?:ing|ed|s)?|prepare to|"
                      r"to be (?:given|administered|performed))\b", re.I)
-INCOMPLETE = re.compile(rf"\b(?:not|{CONTRACTED_NOT}) (?:complete[dt]?|perform(?:ed)?|place[dt]?|"
+INCOMPLETE = re.compile(rf"\b(?:not|{CONTRACTED_NOT}) (?:done|complete[dt]?|perform(?:ed)?|place[dt]?|"
                         rf"insert(?:ed)?|start(?:ed)?)\b", re.I)
 ATTEMPTED = re.compile(r"\battempt(?:ed|ing)\b", re.I)
 UNKNOWN_VITAL = re.compile(r"\b(?:unavailable|unknown|unable to (?:get|measure|obtain)|not (?:available|recorded|measured))\b",
@@ -35,7 +36,7 @@ COMPLETED = {
     "medication": re.compile(r"\b(?:given|gave|administered|received|took|taken|injected|delivered|"
                              r"pushed|bolused|infused|hung|nebuli[sz]ed|flushed)\b", re.I),
     "procedure": re.compile(r"\b(?:appl(?:y|ied)|started|performed|placed|completed|inserted|intubated|established|"
-                            r"splinted|suctioned|defibrillated|positioned|given|administered|delivered|"
+                            r"splinted|suctioned|defibrillated|positioned|given|administered|delivered|done|put|cannulated|"
                             r"decompressed|packed|ventilated|shocked|paced|immobilized|extricated|secured)\b", re.I),
 }
 MEDICATION_CUES = re.compile(r"\b(?:administer\w*|medications?|dose|dosage|give|gave|given|receiv\w+|"
@@ -44,12 +45,12 @@ MEDICATION_CUES = re.compile(r"\b(?:administer\w*|medications?|dose|dosage|give|
                              r"flushed|consider\w*|attempt\w*|planned)\b", re.I)
 DOSE_NAME = re.compile(r"^\s+(?:of\s+)?(?P<name>[A-Za-z][A-Za-z-]{2,79})\b", re.I)
 PROCEDURE_CUES = re.compile(r"\b(?:procedures?|interventions?|perform\w*|complet\w*|appl\w+|placed|established|"
-                            r"insert\w*|started|attempt\w*|underwent|planned|intubated|splinted|delivered|"
+                            r"insert\w*|started|attempt\w*|underwent|planned|intubated|splinted|delivered|done|put|cannulated|"
                             r"defibrillated|positioned|suctioned|decompressed|packed|ventilated|shocked|"
                             r"paced|immobilized|extricated|secured|oxygen (?:was )?administered|administered oxygen)\b", re.I)
 PROCEDURES = {
     "Oxygen administration": r"oxygen(?: therapy| administration| support)?|non[- ]?rebreather|nasal cannula|high[- ]flow oxygen",
-    "IV cannulation": r"iv (?:cannulation|cannula|access|line|insertion)|(?:insert|start|place|establish)\w* (?:an? )?iv(?: access| line)?",
+    "IV cannulation": r"iv (?:cannulation|cannula|access|line|insertion)|venflon(?: cannula)?|peripheral (?:i\.?v\.? )?cannula(?:tion)?|(?:i\.?v\.? )?cannula|(?:insert|start|place|establish)\w* (?:an? )?iv(?: access| line)?",
     "IO cannulation": r"i\.?o\.? (?:cannulation|cannula|access|line|insertion|drill)|intraosseous (?:cannulation|access|line|insertion)",
     "Airway intervention": r"airway (?:intervention|adjunct|management)|intubation|intubated|bag valve mask|bvm|supraglottic airway|king airway|i[- ]?gel",
     "Airway suction": r"(?:airway |oral )?suction(?:ed|ing)?",
@@ -81,18 +82,19 @@ VITAL_RULES = {
     "Blood Pressure": (r"blood pressure|B\.?P\.?", r"mm\s*Hg|millimet(?:er|re)s? of mercury"),
     "Heart Rate": (r"heart rate|pulse", r"bpm|beats per minute"),
     "Respiratory Rate": (r"respiratory rate|respirations", r"breaths per minute|breaths/min"),
-    "Spo2": (r"SpO[2₂]|oxygen saturation|O2 saturation", r"%|percent"),
-    "Temperature": (r"temperature|temp", r"degrees?\s+(?:Celsius|Fahrenheit|[CF])|Celsius|Fahrenheit|[CF]"),
-    "Blood Glucose": (r"blood glucose|blood sugar", r"(?:mg|milligrams?)\s*(?:/|slash|per)\s*(?:d\s*l|decilit(?:er|re)s?)"
-                                                  r"|(?:mmol|millimoles?)\s*(?:/|slash|per)\s*(?:l|lit(?:er|re)s?)"),
-    "Pain Score": (r"pain score", r"(?:out of|/)\s*(?:ten|10)"),
-    "Gcs": (r"GCS|Glasgow coma scale", r"(?:out of|/)\s*(?:fifteen|15)"),
+    "Spo2": (r"SpO[2₂]|oxygen saturation|O2 saturation|pulse ox(?:imetry)?", r"%|percent(?:age)?"),
+    "Temperature": (r"temperature|temp", r"degrees?\s+(?:Celsius|Fahrenheit|centigrade|[CF])|Celsius|Fahrenheit|centigrade|[CF]"),
+    "Blood Glucose": (r"blood glucose|blood sugar|random blood sugar|GRBS|RBS|CBG",
+                      r"(?:mg|milligrams?)\s*(?:/|slash|per)\s*(?:d\s*l|decilit(?:er|re)s?)"
+                      r"|(?:mmol|millimoles?)\s*(?:/|slash|per)\s*(?:l|lit(?:er|re)s?)"),
+    "Pain Score": (r"pain score", r"(?:out of|by|/)\s*(?:ten|10)"),
+    "Gcs": (r"GCS|Glasgow coma scale", r"(?:out of|by|/)\s*(?:fifteen|15)"),
 }
 VITAL_MARKER = re.compile(r"\b(?:" + "|".join(cue for cue, _ in VITAL_RULES.values()) + r")\b", re.I)
 OTHER_VITALS = {"WEIGHT": r"\bweight\b", "HEIGHT": r"\bheight\b", "BMI": r"\bBMI\b"}
 VITAL_VALUES = {
     label: re.compile(rf"\b(?:{cue})\b[\s,:]*(?:(?:was|is|of|at|measured|reads?|reading)\s+)*(?P<first>{NUMBER})"
-                      + (rf"\s*(?:/|over)\s*(?P<second>{NUMBER})" if label == "Blood Pressure" else "")
+                      + (rf"\s*(?:/|over|by|upon|bar)\s*(?P<second>{NUMBER})" if label == "Blood Pressure" else "")
                       + rf"(?:\s*(?P<unit>{unit})(?!\w))?", re.I)
     for label, (cue, unit) in VITAL_RULES.items()
 }
@@ -207,7 +209,11 @@ def vital_unit(label: str, text: str) -> str:
         return "out of ten"
     if label == "Gcs":
         return "out of fifteen"
-    return "percent" if text == "%" else re.sub(r"^degrees?\s+", "", text, flags=re.I)
+    lowered = text.casefold()
+    if lowered == "%" or lowered.startswith("percent"):
+        return "percent"
+    stripped = re.sub(r"^degrees?\s+", "", text, flags=re.I)
+    return "Celsius" if stripped.casefold() == "centigrade" else stripped
 
 
 def source_candidates(text: str, clause: str, start: int, evidence: list[Entity]) -> list[Candidate]:

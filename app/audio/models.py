@@ -25,7 +25,8 @@ CLINICAL_HOTWORDS = (
     "Read back pending entries, Tourniquet, Midazolam, "
     "Aspirin, Epinephrine, Morphine, Fentanyl, Ondansetron, Salbutamol, Albuterol, Diphenhydramine, "
     "Naloxone, Paracetamol, Acetaminophen, Nitroglycerin, Lidocaine, Dextrose, Oxygen, Pain score, "
-    "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous."
+    "Glasgow Coma Scale, blood glucose, milligrams per deciliter, millimeters of mercury, micrograms, by mouth, intravenous, "
+    "Adrenaline, Lignocaine, Venflon, GRBS, SpO2, BP 120 by 80."
 )
 CLINICAL_PROMPT = (
     "Hey SecVerse. Emergency medical clinical dictation with clear punctuation, "

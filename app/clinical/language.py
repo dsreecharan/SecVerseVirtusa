@@ -126,26 +126,36 @@ def normalize_ems_transcript(text: str) -> str:
         return cleaned
 
     rules: tuple[tuple[re.Pattern[str], str], ...] = (
-        # Observed EMS equipment / catheter / command ASR slips
-        (re.compile(r"\btrunk\s+kits\b", re.IGNORECASE), "tourniquets"),
-        (re.compile(r"\btrunk\s+kit\b", re.IGNORECASE), "tourniquet"),
+        # Observed EMS + Indian-accent equipment / catheter / command ASR slips
+        (re.compile(r"\btrunk\s+kits\b|\btourney\s+kits\b|\btorney\s+kits\b|\btony\s+kits\b", re.IGNORECASE), "tourniquets"),
+        (re.compile(r"\btrunk\s+kit\b|\bturn\s+kit\b|\btorn\s+kit\b|\btourney\s+kit\b|\btorney\s+kit\b|\btony\s+kit\b", re.IGNORECASE), "tourniquet"),
         (re.compile(r"\bturn\s+kits\b", re.IGNORECASE), "tourniquets"),
-        (re.compile(r"\bturn\s+kit\b", re.IGNORECASE), "tourniquet"),
-        (re.compile(r"\btorn\s+kit\b", re.IGNORECASE), "tourniquet"),
-        (re.compile(r"\bI\.?\s*O\.?\s+lanes?\b", re.IGNORECASE), "I.O. line"),
-        (re.compile(r"\beye\s*oh\s+l(?:ane|ine)\b", re.IGNORECASE), "I.O. line"),
-        (re.compile(r"\bI\.?\s*V\.?\s+lanes?\b", re.IGNORECASE), "I.V. line"),
+        (re.compile(r"\bI\.?\s*O\.?\s+lanes?\b|\beye\s*oh\s+l(?:ane|ine)\b", re.IGNORECASE), "I.O. line"),
+        (re.compile(r"\bI\.?\s*V\.?\s+lanes?\b|\beye\s*v\s+l(?:ane|ine)\b|\bi\s+we\s+l(?:ane|ine)\b", re.IGNORECASE), "I.V. line"),
+        (re.compile(r"\b(?:espio\s*2|aspio\s*2|s\.?\s*p\.?\s*o\.?\s*(?:2|two)|sp\s+oh?\s*2)\b", re.IGNORECASE), "SpO2"),
+        (re.compile(r"\b(?:G\.?\s*R\.?\s*B\.?\s*S\.?|jee\s*r\.?\s*b\.?\s*s)\b", re.IGNORECASE), "GRBS"),
+        (re.compile(r"\b(?:van\s*flon|wen\s*flon|ven\s*flon|vent\s*flon)\b", re.IGNORECASE), "Venflon"),
+        (re.compile(r"\b(?:see\s+collar|sea\s+collar)\b", re.IGNORECASE), "c-collar"),
         (re.compile(r"\bpendering\b", re.IGNORECASE), "pending"),
+        (re.compile(r"\bperacet[ae]mol\b|\bparacet[ae]mal\b", re.IGNORECASE), "paracetamol"),
         (re.compile(r"\bnalox\s*zone\b|\bna\s+lock\s+zone\b", re.IGNORECASE), "naloxone"),
         (re.compile(r"\bam\s+bu\s+bag\b|\bambou\s+bag\b", re.IGNORECASE), "ambu bag"),
-        # Whisper splits "102" in vitals into "1 or 2" (strictly single-digit second token in vital context)
+        (re.compile(r"\bDolo\s+650\b(?!\s*mg)", re.IGNORECASE), "Dolo 650 mg"),
+        (re.compile(r"\bPan\s+40\b(?!\s*mg)", re.IGNORECASE), "pantoprazole 40 mg"),
+        # Whisper splits "102"/"104" in Indian vitals ("1 or 2", "one not two", "one naught two", "one o two")
         (
             re.compile(
-                r"\b((?:heart\s+rate|pulse(?:\s+rate)?|hr|spo2|oxygen\s+saturation)"
-                r"(?:\s+(?:is|was|at|of|to))?\s+)1\s+or\s+([0-9])\b",
+                r"\b((?:heart\s+rate|pulse(?:\s+rate)?|hr|spo2|oxygen\s+saturation|temp(?:erature)?|bp|blood\s+pressure|grbs|rbs|blood\s+sugar)"
+                r"(?:\s+(?:is|was|at|of|to))?\s+)(?:one|1)\s+(?:or|not|naught|nought|zero|oh|o)\s+"
+                r"(?P<digit>[0-9]|zero|oh|o|one|two|three|four|five|six|seven|eight|nine)\b",
                 re.IGNORECASE,
             ),
-            r"\g<1>10\2",
+            lambda m: m.group(1)
+            + "10"
+            + {
+                "zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3",
+                "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+            }.get(m.group("digit").casefold(), m.group("digit")),
         ),
         # Bare leading 24-hour military clock "1210, A splint..." -> "At 12:10, A splint..."
         (

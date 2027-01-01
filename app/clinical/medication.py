@@ -11,21 +11,36 @@ from app.clinical.language import DECIMAL, number
 
 # Brand links verified through NLM RxNorm ingredient relationships. Regional generic
 # spelling is preserved in the chart and normalized separately for reference.
-BRANDS = {"narcan": "naloxone", "tylenol": "acetaminophen", "ventolin": "albuterol",
-          "epipen": "epinephrine", "nitrostat": "nitroglycerin", "xylocaine": "lidocaine"}
-GENERIC_ALIASES = {"paracetamol": "acetaminophen", "salbutamol": "albuterol"}
+BRANDS = {
+    "narcan": "naloxone", "tylenol": "acetaminophen", "ventolin": "albuterol",
+    "epipen": "epinephrine", "nitrostat": "nitroglycerin", "xylocaine": "lidocaine",
+    "dolo": "acetaminophen", "crocin": "acetaminophen", "calpol": "acetaminophen",
+    "ecosprin": "aspirin", "emeset": "ondansetron", "lasix": "furosemide",
+    "pantocid": "pantoprazole", "pantop": "pantoprazole", "asthalin": "albuterol",
+    "sorbitrate": "isosorbide dinitrate", "rantac": "ranitidine", "avil": "pheniramine",
+    "deriphyllin": "theophylline", "perinorm": "metoclopramide", "decadron": "dexamethasone",
+    "efcorlin": "hydrocortisone", "monocef": "ceftriaxone", "taxim": "cefotaxime",
+    "amoxil": "amoxicillin",
+}
+GENERIC_ALIASES = {
+    "paracetamol": "acetaminophen", "salbutamol": "albuterol",
+    "adrenaline": "epinephrine", "adrenalin": "epinephrine",
+    "noradrenaline": "norepinephrine", "lignocaine": "lidocaine",
+    "frusemide": "furosemide", "atropin": "atropine",
+}
 CONTEXTUAL_TERMS = {"water", "air", "oxygen", "glucose", "sodium", "potassium", "calcium", "magnesium",
                     "iron", "saline", "alcohol", "blood", "sugar", "buffer", "salt", "ice", "heparin lock"}
 TOKEN = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
 ROUTES = {
     "oral": r"orally|by (?:the )?mouth|oral|p\.?o\.?",
-    "intravenous": r"intravenous(?:ly)?|i\.?v\.?\s+push(?:ed)?|iv\s+bolus|pushed\s+i\.?v\.?|(?:via|through) (?:the )?iv(?: line)?|i\.?v\.?",
+    "intravenous": r"intravenous(?:ly)?|i\.?v\.?\s+push(?:ed)?|iv\s+bolus|pushed\s+i\.?v\.?|"
+                   r"(?:via|through) (?:the )?(?:i\.?v\.?(?:\s+cannula|\s+line)?|venflon)|i\.?v\.?",
     "intraosseous": r"intraosseous(?:ly)?|i\.?o\.?\s+push(?:ed)?|pushed\s+i\.?o\.?|(?:via|through) (?:the )?i\.?o\.?(?: line)?|i\.?o\.?",
     "intramuscular": r"intramuscular(?:ly)?|i\.?m\.?",
     "subcutaneous": r"subcutaneous(?:ly)?|subcut|s\.?c\.?|sub[ -]?q",
     "intranasal": r"intranasal(?:ly)?|via (?:the )?nose|nasally",
     "sublingual": r"sublingual(?:ly)?|under (?:the )?tongue",
-    "inhalation": r"by inhalation|by nebulizer|by nebuliser|inhaled|via (?:an? )?inhaler",
+    "inhalation": r"by inhalation|by nebuli[sz](?:er|ation)|via (?:an? )?(?:inhaler|nebuli[sz]er)|inhaled|nebuli[sz]ation",
     "topical": r"topical(?:ly)?|on (?:the )?skin",
     "rectal": r"rectal(?:ly)?",
 }
