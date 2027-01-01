@@ -98,6 +98,19 @@
           <input id="hosp-note-text" type="text" maxlength="240" placeholder="Send ED bay / Cath lab readiness note to crew &amp; operator">
           <button id="hosp-note-send" type="button">Send ED note</button>
         </div>
+        <div class="controls" style="margin-top:8px">
+          <select id="hosp-act-type" aria-label="Specialty team activation">
+            <option value="">No specialty activation</option>
+            <option value="Code STEMI">Code STEMI (Cath Lab)</option>
+            <option value="Code Stroke">Code Stroke (CT/Thrombolysis)</option>
+            <option value="Trauma Alert">Level I Trauma Team</option>
+            <option value="Cardiac Arrest Resus">Cardiac Arrest Resus</option>
+            <option value="Sepsis Alert">Sepsis Alert</option>
+            <option value="OB / NICU Alert">OB / NICU Alert</option>
+          </select>
+          <input id="hosp-act-bay" type="text" maxlength="48" placeholder="Receiving Bay (e.g. Resus Bay 1)">
+          <button id="hosp-act-save" type="button" class="primary">Set activation &amp; bay</button>
+        </div>
       </article>
 
       <div id="transfers" class="grid-cards"></div>
@@ -140,20 +153,24 @@
         <button id="op-search-btn" type="button">Search</button>
         <select id="op-map-style" aria-label="Map layer"></select>
         <button id="op-refresh-hosp" type="button">Refresh hospitals</button>
+        <button id="op-prefetch-btn" type="button" class="secondary">Cache tiles offline</button>
+        <button id="op-export-csv" type="button" class="secondary">Export CAD CSV</button>
         <button id="op-toggle-cad" type="button">Pause CAD</button>
         <button id="op-toggle-sim" type="button" class="secondary">Sim: Auto</button>
         <button id="op-sound-toggle" type="button" class="secondary">P1 Audio: Off</button>
         <button id="op-intake-toggle" type="button" class="primary">+ 112 Intake</button>
         <button id="op-new-call" type="button">+ Quick Sim</button>
       </div>
+      <p id="op-sla-bar" class="muted" style="margin:-6px 0 12px 2px">SLA · Loading response metrics…</p>
 
       <form id="op-intake-card" class="card section-block" style="margin-top:0;margin-bottom:14px" hidden>
         <div class="toolbar" style="margin-bottom:10px">
-          <h3>New 112 Call Intake (ANI / ALI &amp; Medical Triage)</h3>
+          <h3>New 112 Call Intake (MPDS Triage + ANI / ALI)</h3>
           <span class="muted">Tip: Click the CAD map to drop exact latitude/longitude pin</span>
         </div>
         <div class="intake-grid">
           <div><label for="intake-phone">Caller callback (ANI)</label><input id="intake-phone" type="tel" placeholder="+91 98XXXXXXXX"></div>
+          <div><label for="intake-protocol">Medical triage protocol (MPDS)</label><select id="intake-protocol"></select></div>
           <div>
             <label for="intake-priority">Triage priority</label>
             <select id="intake-priority">
@@ -167,10 +184,16 @@
           <div><label for="intake-lat">Latitude (optional / click map)</label><input id="intake-lat" type="number" step="0.00001" placeholder="17.44250"></div>
           <div><label for="intake-lon">Longitude (optional / click map)</label><input id="intake-lon" type="number" step="0.00001" placeholder="78.38450"></div>
         </div>
+        <div class="controls" style="margin-top:8px">
+          <label class="controls" style="margin:0"><input id="intake-conscious" type="checkbox" checked style="min-width:auto"> Conscious / Alert</label>
+          <label class="controls" style="margin:0"><input id="intake-breathing" type="checkbox" checked style="min-width:auto"> Breathing normally</label>
+          <label class="controls" style="margin:0"><input id="intake-bleeding" type="checkbox" style="min-width:auto"> Severe arterial bleeding</label>
+        </div>
+        <div id="intake-pai-preview" class="note-log" style="margin-top:8px"></div>
         <label for="intake-notes" style="margin-top:8px">Pre-arrival instructions / triage notes</label>
         <input id="intake-notes" type="text" style="width:100%" placeholder="Consciousness, breathing, bystander CPR, hazards...">
         <div class="controls" style="margin-top:10px">
-          <label class="controls" style="margin:0"><input id="intake-auto-dispatch" type="checkbox" style="min-width:auto"> Auto-dispatch nearest suitable ambulance &amp; route</label>
+          <label class="controls" style="margin:0"><input id="intake-auto-dispatch" type="checkbox" checked style="min-width:auto"> Auto-dispatch nearest suitable ambulance &amp; route</label>
           <button id="intake-submit" type="submit" class="primary">Create 112 incident</button>
         </div>
       </form>
@@ -235,10 +258,12 @@
           <article class="card">
             <h3>Selected 112 incident &amp; routing</h3>
             <p id="op-call-detail" class="accent-text">Select a 112 call or hospital.</p>
+            <div id="op-pai-list" class="note-log"></div>
             <div id="op-milestones" class="stepper"></div>
             <div class="controls">
               <select id="op-unit-select" aria-label="Assign ambulance unit"></select>
               <button id="op-dispatch-btn" type="button" class="primary">Dispatch unit</button>
+              <button id="op-backup-btn" type="button">Add backup unit</button>
               <button id="op-route-btn" type="button">Route hospital</button>
               <button id="op-clear-btn" type="button" class="danger">Clear call</button>
             </div>
@@ -343,8 +368,13 @@
             <div class="controls">
               <button id="amb-ack-btn" type="button">Acknowledge</button>
               <button id="amb-arrived-scene" type="button" class="primary">Arrived on scene</button>
+              <button id="amb-contact-btn" type="button">Patient contact</button>
               <button id="amb-begin-transport" type="button" class="primary">Start transport</button>
               <button id="amb-arrived-hosp" type="button">Complete / Clear</button>
+            </div>
+            <div class="controls" style="margin-top:6px">
+              <button id="amb-backup-btn" type="button">Request ALS backup</button>
+              <button id="amb-mci-btn" type="button" class="danger">MCI Alert</button>
             </div>
             <div id="amb-note-list" class="note-log"></div>
             <div class="controls" style="margin-top:8px">

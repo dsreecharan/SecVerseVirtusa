@@ -677,3 +677,177 @@ def test_production_mode_911_intake_capacity_persistence_and_healthz(tmp_path):
         finally:
             server2.shutdown()
             thread2.join()
+
+
+def test_full_scale_911_mpds_webhook_backup_activation_cors_and_provisioning(tmp_path):
+    import json
+    import secrets
+    from threading import Thread
+    import requests
+    from app.map_services import latlon_to_tile
+    from app.transfer_relay import RelayServer, RelayStore
+    from app.triage_protocols import evaluate_triage
+    from scripts.handover_demo import credentials
+    from scripts.provision_cloud import provision
+
+    # 1) MPDS / AMPDS clinical triage escalates non-breathing or severe-bleeding calls automatically
+    arrest = evaluate_triage("medical", conscious=False, breathing=False)
+    assert arrest["determinant_code"] == "E-01"
+    assert arrest["priority"] == "P1 Critical"
+    assert "Cardiac Arrest" in arrest["activation_hint"]
+    assert any("compressions" in p.lower() for p in arrest["pai_instructions"])
+
+    # 2) Provisioning generates valid AES key, distinct tokens, fleet.json, and TLS cert
+    prov_dir = tmp_path / "provisioned"
+    env_path = provision(prov_dir, public_host="dispatch.example.local", tls=True)
+    assert env_path.is_file()
+    fleet_cfg = json.loads((prov_dir / "fleet.json").read_text(encoding="utf-8"))
+    assert (prov_dir / "relay-cert.pem").is_file()
+    assert (prov_dir / "relay-key.pem").is_file()
+
+    root = tmp_path / "relay_full"
+    root.mkdir()
+    desktop = tmp_path / "desktop_full"
+    desktop.mkdir()
+    auth = credentials(root)
+    carrier_tok = secrets.token_urlsafe(32)
+    store = RelayStore(root / "relay.sqlite3", bytes.fromhex(auth["key"]))
+
+    with RelayServer(
+        0,
+        store,
+        auth["sender"],
+        auth["hospitals"],
+        ambulance_tokens=auth["ambulances"],
+        desktop_data=desktop,
+        live_network=False,
+        production=True,
+        fleet_config=fleet_cfg,
+        carrier_token=carrier_tok,
+        allowed_origins="https://dispatch.example.local",
+    ) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            op_h = {"Authorization": f"Bearer {auth['sender']}"}
+            carrier_h = {"Authorization": f"Bearer {carrier_tok}"}
+            fhir_h = {"Authorization": f"Bearer {auth['hospitals']['demo-fhir']}"}
+            pdf_h = {"Authorization": f"Bearer {auth['hospitals']['demo-pdf']}"}
+
+            # Verify latlon_to_tile sanity
+            tx, ty = latlon_to_tile(17.4425, 78.3845, 13)
+            assert tx > 0 and ty > 0
+
+            with requests.Session() as s:
+                s.trust_env = False
+
+                # Strict CORS allowlisting: listed origin echoes explicitly, unlisted origin gets no ACAO
+                ok_cors = s.options(
+                    f"{url}/api/operator/state",
+                    headers={"Origin": "https://dispatch.example.local"},
+                    timeout=5,
+                )
+                assert ok_cors.status_code == 204
+                assert ok_cors.headers.get("Access-Control-Allow-Origin") == "https://dispatch.example.local"
+
+                bad_cors = s.options(
+                    f"{url}/api/operator/state",
+                    headers={"Origin": "https://evil.attacker.test"},
+                    timeout=5,
+                )
+                assert bad_cors.status_code == 204
+                assert "Access-Control-Allow-Origin" not in bad_cors.headers
+
+                # Telecom AML / Vehicle eCall Webhook requires carrier or operator token (hospital rejected)
+                assert s.post(
+                    f"{url}/api/telemetry/webhook",
+                    json={"lat": 17.448, "lon": 78.381, "complaint": "Crash"},
+                    headers=fhir_h,
+                    timeout=5,
+                ).status_code == 403
+
+                ecall = s.post(
+                    f"{url}/api/telemetry/webhook",
+                    json={
+                        "caller_phone": "+919900112233",
+                        "lat": 17.4486,
+                        "lon": 78.3806,
+                        "uncertainty_m": 8.5,
+                        "location_source": "AML / Vehicle eCall",
+                        "triage_protocol": "chest_pain",
+                        "complaint": "=CMD|chest pain eCall",
+                        "location": "Madhapur Junction",
+                        "auto_dispatch": True,
+                    },
+                    headers=carrier_h,
+                    timeout=5,
+                )
+                assert ecall.status_code == 200
+                ec_data = ecall.json()
+                call_id = ec_data["call_id"]
+                unit_id = ec_data["assigned_unit_id"]
+                assert unit_id is not None
+                amb_h = {"Authorization": f"Bearer {auth['ambulances'][unit_id]}"}
+
+                # Crew marks Patient Contact and escalates with Backup Request; Operator sends mutual-aid backup unit
+                assert s.post(f"{url}/api/ambulance/action", json={"action": "patient_contact"}, headers=amb_h, timeout=5).status_code == 200
+                esc = s.post(f"{url}/api/ambulance/action", json={"action": "request_backup"}, headers=amb_h, timeout=5).json()
+                assert esc["active_call"]["patient_contact_at"] is not None
+                assert esc["active_call"]["escalation_level"] == "ALS Backup Requested"
+
+                backup_op = s.post(
+                    f"{url}/api/operator/dispatch",
+                    json={"action": "dispatch_backup", "call_id": call_id},
+                    headers=op_h,
+                    timeout=5,
+                ).json()
+                call_full = backup_op["dispatch"]["calls"][0]
+                assert len(call_full["backup_unit_ids"]) == 1
+                assert call_full["determinant_code"] == "D-01"
+                assert call_full["pai_instructions"]
+
+                # Target hospital assigns specialty activation & receiving bay (other facility blocked 403)
+                hosp_obj = next(h for h in backup_op["dispatch"]["hospitals"] if h["hospital_id"] == call_full["hospital_id"])
+                owner_h = fhir_h if hosp_obj["exchange_facility"] == "demo-fhir" else pdf_h
+                other_h = pdf_h if hosp_obj["exchange_facility"] == "demo-fhir" else fhir_h
+
+                assert s.post(
+                    f"{url}/api/inbox/activation",
+                    json={"call_id": call_id, "ed_activation": "Code STEMI", "ed_bay": "Cath Lab 1"},
+                    headers=other_h,
+                    timeout=5,
+                ).status_code == 403
+
+                act_ok = s.post(
+                    f"{url}/api/inbox/activation",
+                    json={"call_id": call_id, "ed_activation": "Code STEMI", "ed_bay": "Cath Lab 1"},
+                    headers=owner_h,
+                    timeout=5,
+                )
+                assert act_ok.status_code == 200
+                amb_now = s.get(f"{url}/api/ambulance/state", headers=amb_h, timeout=5).json()
+                assert amb_now["active_call"]["ed_activation"] == "Code STEMI"
+                assert amb_now["active_call"]["ed_bay"] == "Cath Lab 1"
+
+                # Incident CSV & JSON exports work & neutralize leading formula chars
+                csv_resp = s.get(f"{url}/api/operator/incidents.csv", headers=op_h, timeout=5)
+                assert csv_resp.status_code == 200
+                assert "'=CMD|chest pain eCall" in csv_resp.text
+                json_resp = s.get(f"{url}/api/operator/incidents.json", headers=op_h, timeout=5).json()
+                assert json_resp["sla"]["active_calls"] == 1
+                assert len(json_resp["incidents"]) == 1
+
+                # Clearing call returns both primary unit and backup unit back to Available
+                cleared = s.post(
+                    f"{url}/api/operator/dispatch",
+                    json={"action": "clear_call", "call_id": call_id},
+                    headers=op_h,
+                    timeout=5,
+                ).json()["dispatch"]["ambulances"]
+                backup_id = call_full["backup_unit_ids"][0]
+                assert next(u for u in cleared if u["unit_id"] == unit_id)["status"] == "Available"
+                assert next(u for u in cleared if u["unit_id"] == backup_id)["status"] == "Available"
+        finally:
+            server.shutdown()
+            thread.join()

@@ -1,0 +1,15 @@
+services:
+  secverse-relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: secverse-ems-relay
+    restart: unless-stopped
+    env_file:
+      - runtime/.env.production
+    environment:
+      SECVERSE_FLEET_CONFIG: /srv/secverse/data/fleet.json
+    volumes:
+      - ./runtime:/srv/secverse/data
+    ports:
+      - "8765:8765"

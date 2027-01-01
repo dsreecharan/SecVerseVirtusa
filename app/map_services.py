@@ -60,12 +60,47 @@ def world_px_to_latlon(wx: float, wy: float, zoom: int) -> tuple[float, float]:
     return clamp_lat(lat), lon
 
 
+def latlon_to_tile(lat: float, lon: float, zoom: int) -> tuple[int, int]:
+    """Convert WGS-84 (lat, lon) into slippy map tile (x, y) indices at zoom."""
+    wx, wy = latlon_to_world_px(lat, lon, zoom)
+    n = 2 ** zoom
+    tx = max(0, min(n - 1, int(wx // TILE_SIZE)))
+    ty = max(0, min(n - 1, int(wy // TILE_SIZE)))
+    return tx, ty
+
+
 class TileCache:
     """Thread-safe disk cache for slippy map tiles with path canonicalization."""
 
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+
+    def prefetch_sector(
+        self,
+        lat: float,
+        lon: float,
+        *,
+        styles: tuple[str, ...] = ("street", "osm", "bhuvan"),
+        zooms: tuple[int, ...] = (12, 13, 14),
+        radius_tiles: int = 1,
+    ) -> int:
+        """Download and cache surrounding map tiles for fully offline emergency deployments."""
+        fetched = 0
+        for style in styles:
+            if style not in TILE_STYLES:
+                continue
+            for z in zooms:
+                cx, cy = latlon_to_tile(lat, lon, z)
+                max_tile = (2 ** z) - 1
+                for dx in range(-radius_tiles, radius_tiles + 1):
+                    for dy in range(-radius_tiles, radius_tiles + 1):
+                        x = max(0, min(max_tile, cx + dx))
+                        y = max(0, min(max_tile, cy + dy))
+                        if self.get_cached(style, z, x, y) is None:
+                            if self.fetch_tile(style, z, x, y):
+                                fetched += 1
+        return fetched
 
     def tile_path(self, style: str, z: int, x: int, y: int) -> Path:
         if style not in TILE_STYLES:

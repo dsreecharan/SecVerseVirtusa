@@ -30,6 +30,7 @@ __pycache__/
 *.log
 
 # Local credentials and keys
+/deploy/runtime/
 .env
 .env.*
 !.env.example

@@ -4,6 +4,8 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from app.triage_protocols import evaluate_triage
+
 EARTH_RADIUS_KM = 6371.0
 DEFAULT_CENTER = (17.4425, 78.3845)  # Hyderabad HITEC / Madhapur sector
 UNIT_IDS = ("ALS-101", "ALS-104", "BLS-202", "CCT-305", "ALS-118")
@@ -102,6 +104,15 @@ class EmergencyCall:
     location_source: str = "CAD Dispatch"
     triage_notes: str = ""
     acknowledged: bool = False
+    triage_protocol: str = ""
+    determinant_code: str = ""
+    pai_instructions: list[str] = field(default_factory=list)
+    backup_unit_ids: list[str] = field(default_factory=list)
+    escalation_level: str = "Standard"
+    ed_activation: str = ""
+    ed_bay: str = ""
+    uncertainty_m: float | None = None
+    patient_contact_at: str | None = None
     milestones: list[dict] = field(default_factory=list)
     notes: list[dict] = field(default_factory=list)
 
@@ -154,6 +165,53 @@ class DispatchCenter:
             unit.route_points = []
             unit.hospital_route_points = []
         return center
+
+    @classmethod
+    def from_config(cls, config: dict, *, production: bool = True) -> DispatchCenter:
+        """Instantiate CAD workspace from a JSON deployment configuration file."""
+        sector = config.get("sector") or {}
+        center_lat = float(sector.get("lat", DEFAULT_CENTER[0]))
+        center_lon = float(sector.get("lon", DEFAULT_CENTER[1]))
+        hospitals = [
+            Hospital(
+                hospital_id=str(row["hospital_id"]),
+                name=str(row["name"]),
+                capability=str(row.get("capability") or "Hospital ED"),
+                lat=float(row["lat"]),
+                lon=float(row["lon"]),
+                ed_beds_free=int(row.get("ed_beds_free", 4)),
+                icu_beds_free=int(row.get("icu_beds_free", 2)),
+                status=str(row.get("status") or "Open"),
+                source=str(row.get("source") or "Configured Fleet"),
+                exchange_facility=str(row.get("exchange_facility") or "demo-fhir"),
+            )
+            for row in config.get("hospitals", [])
+        ]
+        ambulances = [
+            Ambulance(
+                unit_id=str(row["unit_id"]),
+                tier=str(row.get("tier") or "ALS"),
+                crew=str(row.get("crew") or "Paramedic Crew"),
+                lat=float(row.get("lat", center_lat)),
+                lon=float(row.get("lon", center_lon)),
+                home_lat=float(row.get("home_lat", row.get("lat", center_lat))),
+                home_lon=float(row.get("home_lon", row.get("lon", center_lon))),
+                status="Available",
+                speed_kmh=0.0 if production else 24.0,
+            )
+            for row in config.get("ambulances", [])
+        ]
+        base = cls.production() if production else cls.demo()
+        return cls(
+            calls=[] if production else base.calls,
+            ambulances=ambulances or base.ambulances,
+            hospitals=hospitals or base.hospitals,
+            running=True,
+            auto_simulate=not production,
+            production_mode=production,
+            center_lat=center_lat,
+            center_lon=center_lon,
+        )
 
     @classmethod
     def demo(cls) -> DispatchCenter:
@@ -250,9 +308,29 @@ class DispatchCenter:
         caller_phone: str = "",
         triage_notes: str = "",
         location_source: str = "112 Intake",
+        triage_protocol: str = "",
+        conscious: bool = True,
+        breathing: bool = True,
+        severe_bleeding: bool = False,
+        uncertainty_m: float | None = None,
     ) -> EmergencyCall:
-        """Create a real 112 incident with caller callback, triage notes, and milestone log."""
+        """Create a real 112 incident with protocol triage, PAI, ANI/ALI, and milestone log."""
         valid_priority = priority if priority in {"P1 Critical", "P2 Urgent", "P3 Routine"} else "P2 Urgent"
+        det_code = ""
+        pai: list[str] = []
+        activation = ""
+        if triage_protocol:
+            triaged = evaluate_triage(
+                triage_protocol, conscious=conscious, breathing=breathing, severe_bleeding=severe_bleeding,
+            )
+            det_code = triaged["determinant_code"]
+            pai = list(triaged["pai_instructions"])
+            activation = str(triaged["activation_hint"] or "")
+            # Never downgrade caller-selected P1; escalate if protocol requires P1 Critical
+            if triaged["priority"] == "P1 Critical":
+                valid_priority = "P1 Critical"
+            elif priority not in {"P1 Critical", "P2 Urgent", "P3 Routine"}:
+                valid_priority = triaged["priority"]
         call = EmergencyCall(
             call_id=f"CALL-{self._next_call_num}",
             priority=valid_priority,
@@ -265,8 +343,14 @@ class DispatchCenter:
             caller_phone=str(caller_phone or "").strip()[:32],
             location_source=str(location_source or "112 Intake")[:40],
             triage_notes=str(triage_notes or "").strip()[:280],
+            triage_protocol=triage_protocol,
+            determinant_code=det_code,
+            pai_instructions=pai,
+            ed_activation=activation,
+            uncertainty_m=round(float(uncertainty_m), 1) if uncertainty_m is not None else None,
         )
-        call.add_milestone("Queued", "operator", f"Intake via {call.location_source}")
+        detail = f"Intake via {call.location_source}" + (f" [{det_code}]" if det_code else "")
+        call.add_milestone("Queued", "operator", detail)
         if call.triage_notes:
             call.add_note("Triage", call.triage_notes)
         self._next_call_num += 1
@@ -359,11 +443,28 @@ class DispatchCenter:
                 unit.route_distance_km = distance_km
                 unit.route_eta_min = eta_min
 
-    def dispatch_nearest(self, call_id: str, unit_id: str | None = None) -> tuple[Ambulance, Hospital] | None:
-        """Assign an explicit unit or the closest suitable available ambulance plus nearest open hospital."""
+    def dispatch_nearest(
+        self, call_id: str, unit_id: str | None = None, *, backup: bool = False
+    ) -> tuple[Ambulance, Hospital] | None:
+        """Assign an explicit unit, nearest available ambulance, or backup mutual-aid unit."""
         call = self.find_call(call_id)
         if not call or call.status == "Cleared":
             return None
+        if backup and call.assigned_unit_id:
+            unit = self.find_unit(unit_id) if unit_id else self.best_available_unit(call)
+            if not unit or unit.status != "Available" or unit.unit_id == call.assigned_unit_id:
+                return None
+            hospital = self.find_hospital(call.hospital_id) or self.nearby_hospitals(call.lat, call.lon)[0][0]
+            unit.status = "En Route"
+            unit.speed_kmh = 58.0
+            unit.assigned_call_id = call.call_id
+            unit.target_hospital_id = hospital.hospital_id
+            unit.route_points = []
+            unit.hospital_route_points = []
+            if unit.unit_id not in call.backup_unit_ids:
+                call.backup_unit_ids.append(unit.unit_id)
+            call.add_milestone("Backup Dispatched", unit.unit_id, f"Mutual aid supporting {call.assigned_unit_id}")
+            return unit, hospital
         if unit_id:
             requested = self.find_unit(unit_id)
             if not requested or (requested.status != "Available" and requested.assigned_call_id != call.call_id):
@@ -371,7 +472,7 @@ class DispatchCenter:
             if call.assigned_unit_id and call.assigned_unit_id != requested.unit_id:
                 if prev := self.find_unit(call.assigned_unit_id):
                     prev.status = "Available"
-                    prev.speed_kmh = 24.0
+                    prev.speed_kmh = 24.0 if self.auto_simulate else 0.0
                     prev.assigned_call_id = None
                     prev.target_hospital_id = None
                     prev.scene_ticks = 0
@@ -439,6 +540,19 @@ class DispatchCenter:
             if not call.acknowledged:
                 call.acknowledged = True
                 call.add_milestone("Crew Acknowledged", unit_id, "MDT dispatch confirmed")
+            return True
+        if action == "patient_contact":
+            if not call.patient_contact_at:
+                call.patient_contact_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                call.add_milestone("Patient Contact", unit_id, "At patient side")
+            return True
+        if action in {"request_backup", "escalate_mci"}:
+            level = "MCI Alert" if action == "escalate_mci" else "ALS Backup Requested"
+            call.escalation_level = level
+            if level == "MCI Alert":
+                call.priority = "P1 Critical"
+            call.add_milestone(level, unit_id, f"Requested by {unit_id}")
+            call.add_note(unit_id, f"URGENT: {level} initiated on scene.")
             return True
         if action == "arrived_scene":
             if unit.status not in {"En Route", "On Scene"}:
@@ -604,17 +718,101 @@ class DispatchCenter:
             return False
         call.status = "Cleared"
         call.add_milestone("Cleared", call.assigned_unit_id or "operator", "Call closed")
-        if unit := self.find_unit(call.assigned_unit_id):
-            unit.status = "Available"
-            unit.speed_kmh = 24.0 if self.auto_simulate else 0.0
-            unit.assigned_call_id = None
-            unit.target_hospital_id = None
-            unit.scene_ticks = 0
-            unit.route_points = []
-            unit.hospital_route_points = []
-            unit.route_distance_km = None
-            unit.route_eta_min = None
+        for uid in [call.assigned_unit_id, *call.backup_unit_ids]:
+            if unit := self.find_unit(uid):
+                unit.status = "Available"
+                unit.speed_kmh = 24.0 if self.auto_simulate else 0.0
+                unit.assigned_call_id = None
+                unit.target_hospital_id = None
+                unit.scene_ticks = 0
+                unit.route_points = []
+                unit.hospital_route_points = []
+                unit.route_distance_km = None
+                unit.route_eta_min = None
         return True
+
+    def set_hospital_activation(
+        self, call_id: str, *, ed_activation: str | None = None, ed_bay: str | None = None
+    ) -> EmergencyCall | None:
+        call = self.find_call(call_id)
+        if not call:
+            return None
+        if ed_activation is not None:
+            call.ed_activation = str(ed_activation).strip()[:64]
+        if ed_bay is not None:
+            call.ed_bay = str(ed_bay).strip()[:48]
+        label = " / ".join(p for p in (call.ed_activation, call.ed_bay) if p) or "Cleared"
+        call.add_milestone("Hospital Activation", "ED", label)
+        return call
+
+    @staticmethod
+    def _milestone_ts(call: EmergencyCall, state_name: str) -> datetime | None:
+        raw = next((m.get("at") for m in call.milestones if m.get("state") == state_name), None)
+        if not raw:
+            return None
+        try:
+            return datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+
+    def response_sla_metrics(self) -> dict:
+        """Compute live 911 response-time KPIs across active and cleared calls."""
+        ack_secs: list[float] = []
+        scene_secs: list[float] = []
+        for c in self.calls:
+            try:
+                t_recv = datetime.fromisoformat(c.received_at)
+            except ValueError:
+                continue
+            t_disp = self._milestone_ts(c, "Dispatched")
+            t_ack = self._milestone_ts(c, "Crew Acknowledged")
+            t_scene = self._milestone_ts(c, "On Scene")
+            if t_disp and t_ack and t_ack >= t_disp:
+                ack_secs.append((t_ack - t_disp).total_seconds())
+            if t_scene and t_recv and t_scene >= t_recv:
+                scene_secs.append((t_scene - t_recv).total_seconds())
+        return {
+            "total_calls": len(self.calls),
+            "active_calls": sum(c.status != "Cleared" for c in self.calls),
+            "p1_active": sum(c.status != "Cleared" and c.priority == "P1 Critical" for c in self.calls),
+            "escalated_calls": sum(c.status != "Cleared" and c.escalation_level != "Standard" for c in self.calls),
+            "avg_ack_sec": round(sum(ack_secs) / len(ack_secs), 1) if ack_secs else None,
+            "avg_scene_min": round((sum(scene_secs) / len(scene_secs)) / 60.0, 2) if scene_secs else None,
+        }
+
+    def export_incidents(self) -> list[dict]:
+        """Return audit-ready incident rows with timestamps, SLA timings, and hospital routing."""
+        rows = []
+        for c in self.calls:
+            t_disp = self._milestone_ts(c, "Dispatched")
+            t_ack = self._milestone_ts(c, "Crew Acknowledged")
+            t_scene = self._milestone_ts(c, "On Scene")
+            t_clear = self._milestone_ts(c, "Cleared")
+            rows.append({
+                "call_id": c.call_id,
+                "priority": c.priority,
+                "determinant_code": c.determinant_code,
+                "status": c.status,
+                "complaint": c.complaint,
+                "location": c.location,
+                "lat": c.lat,
+                "lon": c.lon,
+                "location_source": c.location_source,
+                "caller_phone": c.caller_phone,
+                "assigned_unit_id": c.assigned_unit_id or "",
+                "backup_unit_ids": ",".join(c.backup_unit_ids),
+                "hospital_id": c.hospital_id or "",
+                "ed_activation": c.ed_activation,
+                "ed_bay": c.ed_bay,
+                "escalation_level": c.escalation_level,
+                "received_at": c.received_at,
+                "dispatched_at": t_disp.isoformat(timespec="seconds") if t_disp else "",
+                "acknowledged_at": t_ack.isoformat(timespec="seconds") if t_ack else "",
+                "on_scene_at": t_scene.isoformat(timespec="seconds") if t_scene else "",
+                "patient_contact_at": c.patient_contact_at or "",
+                "cleared_at": t_clear.isoformat(timespec="seconds") if t_clear else "",
+            })
+        return rows
 
     def add_call_note(self, call_id: str, author: str, text: str) -> bool:
         call = self.find_call(call_id)
@@ -706,7 +904,12 @@ class DispatchCenter:
                     "assigned_unit_id": c.assigned_unit_id, "hospital_id": c.hospital_id,
                     "cleared_ticks": c.cleared_ticks, "caller_phone": c.caller_phone,
                     "location_source": c.location_source, "triage_notes": c.triage_notes,
-                    "acknowledged": c.acknowledged, "milestones": c.milestones, "notes": c.notes,
+                    "acknowledged": c.acknowledged, "triage_protocol": c.triage_protocol,
+                    "determinant_code": c.determinant_code, "pai_instructions": c.pai_instructions,
+                    "backup_unit_ids": c.backup_unit_ids, "escalation_level": c.escalation_level,
+                    "ed_activation": c.ed_activation, "ed_bay": c.ed_bay,
+                    "uncertainty_m": c.uncertainty_m, "patient_contact_at": c.patient_contact_at,
+                    "milestones": c.milestones, "notes": c.notes,
                 }
                 for c in self.calls
             ],

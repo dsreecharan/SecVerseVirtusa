@@ -251,11 +251,14 @@ class AmbulanceDispatchWidget(QWidget):
         btn_row = QHBoxLayout()
         self.ack_btn = self._btn("Acknowledge", lambda: self.crew_action("acknowledge"))
         self.arrived_btn = self._btn("Arrived on scene", lambda: self.crew_action("arrived_scene"), primary=True)
+        self.contact_btn = self._btn("Patient contact", lambda: self.crew_action("patient_contact"))
         self.transport_btn = self._btn("Start transport", lambda: self.crew_action("begin_transport"), primary=True)
         self.complete_btn = self._btn("Complete / Clear", lambda: self.crew_action("arrived_hospital"))
+        self.backup_btn = self._btn("Request ALS backup", lambda: self.crew_action("request_backup"))
         self.zoom_in_btn = self._btn("Zoom +", lambda: self._zoom(1))
         self.zoom_out_btn = self._btn("Zoom −", lambda: self._zoom(-1))
-        for b in (self.ack_btn, self.arrived_btn, self.transport_btn, self.complete_btn, self.zoom_in_btn, self.zoom_out_btn):
+        for b in (self.ack_btn, self.arrived_btn, self.contact_btn, self.transport_btn,
+                  self.complete_btn, self.backup_btn, self.zoom_in_btn, self.zoom_out_btn):
             btn_row.addWidget(b)
         btn_row.addStretch()
         nav_layout.addLayout(btn_row)
@@ -422,19 +425,24 @@ class AmbulanceDispatchWidget(QWidget):
         if call:
             ani = f" · Callback {call.get('caller_phone')}" if call.get("caller_phone") else ""
             ack = " · Crew ACK" if call.get("acknowledged") else " · Awaiting ACK"
+            det = f" [{call.get('determinant_code')}]" if call.get("determinant_code") else ""
+            ed_bay = " / ".join(p for p in (call.get("ed_activation"), call.get("ed_bay")) if p)
+            ed_str = f" · ED: {ed_bay}" if ed_bay else ""
             notes = call.get("notes") or []
             latest_note = f" · Note [{notes[-1]['author']}]: {notes[-1]['text']}" if notes else ""
             self.call_details.setText(
-                f"Active Call {call.get('call_id')} ({call.get('priority')}{ack}) · "
-                f"{call.get('complaint')} · {call.get('location')}{ani}{latest_note}"
+                f"Active Call {call.get('call_id')}{det} ({call.get('priority')}{ack}) · "
+                f"{call.get('complaint')} · {call.get('location')}{ani}{ed_str}{latest_note}"
             )
         else:
             self.call_details.setText("No active 112 emergency call assigned. Voice encounter charting remains active offline.")
 
         self.ack_btn.setEnabled(bool(call and not call.get("acknowledged")))
         self.arrived_btn.setEnabled(bool(call and status == "En Route"))
+        self.contact_btn.setEnabled(bool(call and not call.get("patient_contact_at")))
         self.transport_btn.setEnabled(bool(call and status in {"On Scene", "En Route"}))
         self.complete_btn.setEnabled(bool(call))
+        self.backup_btn.setEnabled(bool(call))
 
     def shutdown(self) -> None:
         self.auto_timer.stop()
