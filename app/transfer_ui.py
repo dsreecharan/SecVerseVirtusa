@@ -7,7 +7,9 @@ from PySide6.QtWidgets import (
     QApplication, QComboBox, QFormLayout, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
-from app.handover_transfer import FACILITIES, Outbox, RelayClient, auto_deliver_handover, local_hospital_tokens
+from app.handover_transfer import (
+    FACILITIES, Outbox, RelayClient, auto_deliver_handover, local_ambulance_tokens, local_hospital_tokens,
+)
 from app.storage import Store
 from app.ui_components import card, label
 
@@ -31,6 +33,7 @@ class TransferPanel(QWidget):
         self.client = RelayClient(*configuration)
         self.inbox_url = QUrl(self.client.url + "/")
         self.hospital_tokens = local_hospital_tokens(configuration)
+        self.ambulance_tokens = local_ambulance_tokens(configuration)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="handover")
         self.future = None
         self.pending_operation = None
@@ -104,20 +107,30 @@ class TransferPanel(QWidget):
     def build_inbox(self):
         inbox, layout = card()
         heading = QHBoxLayout()
-        heading.addWidget(label("Hospital & Operator web portals", "Section"), 1)
-        self.open_inbox_button = self.button("Open hospital & operator dashboard", self.open_inbox)
+        heading.addWidget(label("Cloud portals (Operator · Ambulance MDT · Hospital)", "Section"), 1)
+        self.open_inbox_button = self.button("Open 3-role cloud portal", self.open_inbox)
         heading.addWidget(self.open_inbox_button)
         layout.addLayout(heading)
-        if self.hospital_tokens:
-            layout.addWidget(label("Copy a role access token below and paste it into the web dashboard. Sign out before switching roles.",
+        if self.hospital_tokens or self.ambulance_tokens:
+            layout.addWidget(label("Copy a role access token below to sign into the corresponding RBAC view. Sign out before switching roles.",
                                    "Caption"))
             op_row = QHBoxLayout()
             op_row.addWidget(label("112 Operator Dispatch & Transfer Control · OPERATOR"), 1)
             self.copy_operator_token_btn = self.button("Copy Operator token", self.copy_operator_token)
             op_row.addWidget(self.copy_operator_token_btn)
             layout.addLayout(op_row)
+            if self.ambulance_tokens:
+                amb_row = QHBoxLayout()
+                amb_row.addWidget(label("In-Vehicle Ambulance Navigation MDT · AMBULANCE"), 1)
+                self.ambulance_unit_combo = QComboBox()
+                for unit_id in self.ambulance_tokens:
+                    self.ambulance_unit_combo.addItem(unit_id, unit_id)
+                amb_row.addWidget(self.ambulance_unit_combo)
+                self.copy_ambulance_token_btn = self.button("Copy Ambulance token", self.copy_ambulance_token)
+                amb_row.addWidget(self.copy_ambulance_token_btn)
+                layout.addLayout(amb_row)
         else:
-            layout.addWidget(label("Sign in with the access token issued for the receiving hospital or operator.", "Caption"))
+            layout.addWidget(label("Sign in with the access token issued for the receiving hospital, ambulance MDT, or operator.", "Caption"))
         self.copy_token_buttons = {}
         for facility, (name, mode) in FACILITIES.items():
             if facility not in self.hospital_tokens:
@@ -143,6 +156,13 @@ class TransferPanel(QWidget):
         QApplication.clipboard().setText(self.client.token)
         self.inbox_feedback.setText("112 Operator RBAC token copied.")
         self.inbox_feedback.show()
+
+    def copy_ambulance_token(self):
+        unit_id = self.ambulance_unit_combo.currentData()
+        if unit_id and unit_id in self.ambulance_tokens:
+            QApplication.clipboard().setText(self.ambulance_tokens[unit_id])
+            self.inbox_feedback.setText(f"Ambulance MDT token for {unit_id} copied.")
+            self.inbox_feedback.show()
 
     def copy_token(self, facility: str):
         QApplication.clipboard().setText(self.hospital_tokens[facility])

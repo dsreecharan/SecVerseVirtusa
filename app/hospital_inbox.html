@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hospital &amp; Operator Dashboard · SecVerse Edge</title>
+  <title>SecVerse Cloud Portal · Operator · Ambulance · Hospital</title>
   <link rel="stylesheet" href="/inbox.css">
   <script src="/inbox.js" defer></script>
 </head>
@@ -11,9 +11,9 @@
   <main>
     <header class="topbar">
       <div>
-        <p class="brand">SecVerse Edge · Role-Based Portal</p>
-        <h1 id="page-title">Hospital Dashboard</h1>
-        <p id="page-subtitle" class="muted">ABDM / FHIR handover exchange &amp; 112 operator control</p>
+        <p class="brand">SecVerse Edge · 3-Role EMS Cloud</p>
+        <h1 id="page-title">EMS Cloud Portal</h1>
+        <p id="page-subtitle" class="muted">Unified 112 Dispatch, In-Vehicle Ambulance Navigation &amp; Hospital Receiving</p>
       </div>
       <div id="session-bar" class="controls" hidden>
         <span id="role-pill" class="pill"></span>
@@ -24,11 +24,11 @@
 
     <form id="signin" class="card signin-card">
       <h2>Sign in with role access token</h2>
-      <p class="muted">Access is enforced server-side: hospital tokens open only your hospital dashboard; the operator token opens 112 dispatch and handover controls.</p>
-      <label for="token">Access token (Hospital Staff or 112 Operator)</label>
+      <p class="muted">Server-enforced RBAC: <strong>Operator</strong> manages 112 calls &amp; fleet dispatch; <strong>Ambulance MDT</strong> shows your assigned call &amp; live navigation; <strong>Hospital Staff</strong> receives incoming ambulances &amp; clinical charts.</p>
+      <label for="token">Access token (Operator, Ambulance Unit MDT, or Hospital Staff)</label>
       <div class="controls">
-        <input id="token" type="password" autocomplete="off" placeholder="Paste token from SecVerse Desktop → Hospital exchange" required>
-        <button type="submit" class="primary">Open dashboard</button>
+        <input id="token" type="password" autocomplete="off" placeholder="Paste role token from SecVerse Desktop → Hospital exchange" required>
+        <button type="submit" class="primary">Open portal</button>
       </div>
     </form>
 
@@ -55,6 +55,16 @@
         <div class="kpi"><span class="muted">Consent pending</span><strong id="kpi-hosp-consent">0</strong></div>
         <div class="kpi"><span class="muted">Imported / Accepted</span><strong id="kpi-hosp-accepted">0</strong></div>
       </div>
+
+      <article id="hosp-incoming-card" class="card" hidden>
+        <h3>Incoming ambulances en route</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Unit</th><th>Tier</th><th>Status</th><th>Priority &amp; complaint</th><th>Destination</th><th>ETA</th></tr></thead>
+            <tbody id="hosp-incoming-body"></tbody>
+          </table>
+        </div>
+      </article>
 
       <div id="transfers" class="grid-cards"></div>
 
@@ -138,7 +148,8 @@
             <h3>Selected 112 incident &amp; routing</h3>
             <p id="op-call-detail" class="accent-text">Select a 112 call or hospital.</p>
             <div class="controls">
-              <button id="op-dispatch-btn" type="button" class="primary">Dispatch nearest</button>
+              <select id="op-unit-select" aria-label="Assign ambulance unit"></select>
+              <button id="op-dispatch-btn" type="button" class="primary">Dispatch unit</button>
               <button id="op-route-btn" type="button">Route hospital</button>
               <button id="op-clear-btn" type="button" class="danger">Clear call</button>
             </div>
@@ -174,6 +185,80 @@
                 <thead><tr><th>Encounter</th><th>Hospital</th><th>State</th><th>Receipt / Action</th></tr></thead>
                 <tbody id="op-transfers-body"></tbody>
               </table>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- AMBULANCE IN-VEHICLE MDT VIEW (RBAC: role === 'ambulance') -->
+    <section id="ambulance-dashboard" hidden aria-labelledby="amb-unit-heading">
+      <div class="kpis">
+        <div class="kpi"><span class="muted">Unit status</span><strong id="kpi-amb-status">Available</strong></div>
+        <div class="kpi"><span class="muted">Navigation leg</span><strong id="kpi-amb-leg">Patrol</strong></div>
+        <div class="kpi"><span class="muted">Distance remaining</span><strong id="kpi-amb-dist">0 km</strong></div>
+        <div class="kpi"><span class="muted">Live ETA</span><strong id="kpi-amb-eta">—</strong></div>
+      </div>
+
+      <div class="card nav-banner">
+        <div>
+          <p id="amb-nav-leg" class="brand">ACTIVE NAVIGATION</p>
+          <h2 id="amb-nav-instruction">Awaiting 112 dispatch assignment</h2>
+          <p id="amb-nav-sub" class="muted">In-vehicle MDT synced with 112 Cloud Dispatch</p>
+        </div>
+        <div class="controls">
+          <select id="amb-map-style" aria-label="Ambulance map layer"></select>
+          <button id="amb-gps-btn" type="button">Use live GPS</button>
+        </div>
+      </div>
+
+      <div class="operator-grid">
+        <div class="op-left">
+          <div class="card map-card">
+            <div class="map-wrap">
+              <canvas id="amb-map" width="760" height="420"></canvas>
+              <div class="map-zoom">
+                <button id="amb-zoom-in" type="button" title="Zoom in">+</button>
+                <button id="amb-zoom-out" type="button" title="Zoom out">−</button>
+                <button id="amb-recenter" type="button" title="Center on ambulance">⌖</button>
+              </div>
+              <div id="amb-map-hud" class="map-hud"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="op-right">
+          <article class="card">
+            <h3 id="amb-unit-heading">Active 112 assignment</h3>
+            <p id="amb-call-detail" class="accent-text">No active emergency call assigned.</p>
+            <div class="controls">
+              <button id="amb-arrived-scene" type="button" class="primary">Arrived on scene</button>
+              <button id="amb-begin-transport" type="button" class="primary">Start transport</button>
+              <button id="amb-arrived-hosp" type="button">Complete / Clear</button>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3>Receiving hospital routing</h3>
+            <p id="amb-hosp-detail" class="muted">Target hospital is assigned upon dispatch.</p>
+            <div class="form-grid">
+              <label for="amb-hospital-select">Destination ED</label>
+              <select id="amb-hospital-select"></select>
+            </div>
+            <div class="controls">
+              <button id="amb-set-hosp-btn" type="button">Update destination hospital</button>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3>Send clinical handover to receiving ED</h3>
+            <div class="form-grid">
+              <label for="amb-encounter">Reviewed chart</label>
+              <select id="amb-encounter"></select>
+            </div>
+            <div class="controls">
+              <button id="amb-auto-deliver" type="button" class="primary">Send handover now</button>
+              <button id="amb-queue-transfer" type="button">Queue handover</button>
             </div>
           </article>
         </div>

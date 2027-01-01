@@ -6,12 +6,12 @@
   --border: #2c4154;
   --ink: #eef5fa;
   --muted: #9eb3c6;
-  --accent: #7ee8e0;
-  --primary: #1a736e;
-  --primary-hover: #24928b;
-  --danger: #7c2d3b;
-  --amber: #f3c87b;
-  --green: #7fe0b6;
+  --accent: #7dd3fc;
+  --primary: #1d4ed8;
+  --primary-hover: #2563eb;
+  --danger: #9f1239;
+  --amber: #f59e0b;
+  --green: #60a5fa;
   background: var(--bg);
   color: var(--ink);
   font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
@@ -65,7 +65,7 @@ button:disabled { cursor: wait; opacity: .6; }
 .step {
   font-size: 0.78rem; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted);
 }
-.step.done { background: #173a35; color: var(--green); border-color: #2c6d5c; }
+.step.done { background: #1e3a5f; color: var(--green); border-color: #2563eb; }
 .step.active { background: #3b3019; color: var(--amber); border-color: #7c6028; }
 .dispatch-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .dispatch-bar input { flex: 1 1 240px; }
@@ -73,8 +73,10 @@ button:disabled { cursor: wait; opacity: .6; }
 .op-left, .op-right { display: grid; gap: 14px; }
 .map-card { padding: 8px; }
 .map-wrap { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: #0c131b; }
-#cad-map { display: block; width: 100%; height: 390px; cursor: grab; }
-#cad-map:active { cursor: grabbing; }
+#cad-map, #amb-map { display: block; width: 100%; height: 390px; cursor: grab; }
+#cad-map:active, #amb-map:active { cursor: grabbing; }
+.nav-banner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; border-left: 4px solid var(--primary-hover); }
+#hosp-incoming-card { margin-bottom: 16px; }
 .map-zoom { position: absolute; right: 10px; bottom: 38px; display: flex; flex-direction: column; gap: 4px; }
 .map-zoom button { width: 32px; padding: 4px 0; background: rgba(15, 23, 32, .88); }
 .map-hud {

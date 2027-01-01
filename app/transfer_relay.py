@@ -300,17 +300,20 @@ class RelayStore:
 class RelayServer(ThreadingHTTPServer):
     def __init__(self, port: int, store: RelayStore, sender_token: str, hospital_tokens: dict[str, str],
                  allowed_host: str | None = None, *, desktop_data: Path | None = None,
-                 live_network: bool = False, tls_cert: Path | None = None, tls_key: Path | None = None):
-        tokens = [sender_token, *hospital_tokens.values()]
+                 live_network: bool = False, tls_cert: Path | None = None, tls_key: Path | None = None,
+                 bind_host: str = "127.0.0.1", ambulance_tokens: dict[str, str] | None = None):
+        amb_tokens = dict(ambulance_tokens or {})
+        tokens = [sender_token, *hospital_tokens.values(), *amb_tokens.values()]
         if hospital_tokens.keys() != FACILITIES.keys() or len(set(tokens)) != len(tokens) or any(
                 not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token) for token in tokens):
-            raise ValueError("Configure one distinct demo access token for each role.")
+            raise ValueError("Configure one distinct access token for each role.")
         if bool(tls_cert) != bool(tls_key):
             raise ValueError("Configure both tls_cert and tls_key together.")
         self.store = store
-        self.tokens = {"sender": sender_token, **hospital_tokens}
+        self.tokens = {"sender": sender_token, **hospital_tokens, **{f"ambulance:{k}": v for k, v in amb_tokens.items()}}
         self.desktop_data = desktop_data
         self.live_network = live_network
+        self.bind_host = bind_host
         self.dispatch_lock = Lock()
         self._auth_lock = Lock()
         self._auth_failures: dict[str, list[float]] = {}
@@ -319,7 +322,7 @@ class RelayServer(ThreadingHTTPServer):
         self._last_step = monotonic()
         tile_dir = (desktop_data / "map_tiles") if desktop_data else (store.path.parent / "map_tiles")
         self.tile_cache = TileCache(tile_dir)
-        super().__init__(("127.0.0.1", port), RelayHandler)
+        super().__init__((bind_host, port), RelayHandler)
         if tls_cert and tls_key:
             cert_path = Path(tls_cert).resolve()
             key_path = Path(tls_key).resolve()
@@ -332,8 +335,16 @@ class RelayServer(ThreadingHTTPServer):
             self.socket = ctx.wrap_socket(self.socket, server_side=True)
             self.tls_enabled = True
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
+        if bind_host not in {"127.0.0.1", "localhost", "0.0.0.0", "::"}:
+            self.hosts.add(f"{bind_host.lower()}:{self.server_port}")
+            self.hosts.add(bind_host.lower())
         if allowed_host:
-            self.hosts.add(allowed_host.lower())
+            for item in allowed_host.split(","):
+                cleaned = item.strip().lower()
+                if cleaned and cleaned != "*":
+                    self.hosts.add(cleaned)
+                    if ":" not in cleaned:
+                        self.hosts.add(f"{cleaned}:{self.server_port}")
 
     def check_auth_rate_limit(self, client_ip: str, *, window_s: float = 60.0, max_failures: int = 10) -> None:
         cutoff = monotonic() - window_s
@@ -426,14 +437,17 @@ class RelayServer(ThreadingHTTPServer):
             })
         return result
 
+    def _step_dispatch_locked(self) -> dict:
+        now = monotonic()
+        elapsed = now - self._last_step
+        if self.dispatch.running and elapsed >= 1.0:
+            self.dispatch.step(min(3.0, elapsed))
+            self._last_step = now
+        return self._serialize_dispatch()
+
     def operator_state(self) -> dict:
         with self.dispatch_lock:
-            now = monotonic()
-            elapsed = now - self._last_step
-            if self.dispatch.running and elapsed >= 1.0:
-                self.dispatch.step(min(3.0, elapsed))
-                self._last_step = now
-            dispatch_data = self._serialize_dispatch()
+            dispatch_data = self._step_dispatch_locked()
         return {
             "dispatch": dispatch_data,
             "facilities": {k: {"name": v[0], "mode": v[1]} for k, v in FACILITIES.items()},
@@ -442,6 +456,54 @@ class RelayServer(ThreadingHTTPServer):
             "audit": self.store.recent_audit(),
             "desktop_linked": bool(self.desktop_data),
         }
+
+    def ambulance_state(self, unit_id: str) -> dict:
+        with self.dispatch_lock:
+            dispatch_data = self._step_dispatch_locked()
+            unit_obj = self.dispatch.find_unit(unit_id)
+            if not unit_obj:
+                raise RelayError(404, f"Unknown ambulance unit: {unit_id}")
+            nav = self.dispatch.navigation_summary(unit_id)
+        unit_data = next(u for u in dispatch_data["ambulances"] if u["unit_id"] == unit_id)
+        call_data = next((c for c in dispatch_data["calls"] if c["call_id"] == unit_data["assigned_call_id"]), None)
+        hosp_id = unit_data["target_hospital_id"] or (call_data["hospital_id"] if call_data else None)
+        hospital_data = next((h for h in dispatch_data["hospitals"] if h["hospital_id"] == hosp_id), None)
+        return {
+            "unit": unit_data,
+            "active_call": call_data,
+            "target_hospital": hospital_data,
+            "navigation": nav,
+            "hospitals": dispatch_data["hospitals"],
+            "tile_styles": dispatch_data["tile_styles"],
+            "center": dispatch_data["center"],
+            "facilities": {k: {"name": v[0], "mode": v[1]} for k, v in FACILITIES.items()},
+            "transfers": self.store.list_transfers(),
+            "encounters": self._desktop_encounters(),
+            "desktop_linked": bool(self.desktop_data),
+        }
+
+    def hospital_incoming_units(self, facility: str) -> list[dict]:
+        with self.dispatch_lock:
+            dispatch_data = self._step_dispatch_locked()
+        hosp_map = {h["hospital_id"]: h for h in dispatch_data["hospitals"] if h["exchange_facility"] == facility}
+        calls_map = {c["call_id"]: c for c in dispatch_data["calls"]}
+        incoming = []
+        for unit in dispatch_data["ambulances"]:
+            if unit["status"] in {"En Route", "On Scene", "Transporting"} and unit["target_hospital_id"] in hosp_map:
+                hosp = hosp_map[unit["target_hospital_id"]]
+                call = calls_map.get(unit["assigned_call_id"], {})
+                incoming.append({
+                    "unit_id": unit["unit_id"],
+                    "tier": unit["tier"],
+                    "crew": unit["crew"],
+                    "status": unit["status"],
+                    "eta_min": unit["eta_min"],
+                    "hospital_name": hosp["name"],
+                    "call_id": unit["assigned_call_id"],
+                    "priority": call.get("priority", ""),
+                    "complaint": call.get("complaint", ""),
+                })
+        return incoming
 
     def _populate_routes_locked(self) -> None:
         if not self.live_network:
@@ -467,8 +529,9 @@ class RelayServer(ThreadingHTTPServer):
                     self.dispatch.add_incoming_call()
                 elif action == "dispatch_nearest":
                     call_id = str(data.get("call_id") or "")
-                    if not self.dispatch.dispatch_nearest(call_id):
-                        raise RelayError(409, "No available unit or open call to dispatch.")
+                    unit_id = str(data.get("unit_id") or "").strip() or None
+                    if not self.dispatch.dispatch_nearest(call_id, unit_id=unit_id):
+                        raise RelayError(409, "No suitable available unit or open call to dispatch.")
                     self._populate_routes_locked()
                 elif action == "assign_hospital":
                     call_id = str(data.get("call_id") or "")
@@ -556,6 +619,62 @@ class RelayServer(ThreadingHTTPServer):
 
         raise RelayError(400, "Unsupported operator action.")
 
+    def handle_ambulance_action(self, unit_id: str, data: dict) -> dict:
+        action = str(data.get("action") or "")
+        if action in {"arrived_scene", "begin_transport", "arrived_hospital", "set_hospital", "update_location"}:
+            with self.dispatch_lock:
+                ok = self.dispatch.ambulance_action(
+                    unit_id,
+                    action,
+                    hospital_id=str(data.get("hospital_id") or "").strip() or None,
+                    lat=float(data["lat"]) if data.get("lat") is not None else None,
+                    lon=float(data["lon"]) if data.get("lon") is not None else None,
+                    speed_kmh=float(data["speed_kmh"]) if data.get("speed_kmh") is not None else None,
+                    heading_deg=float(data["heading_deg"]) if data.get("heading_deg") is not None else None,
+                )
+                if not ok:
+                    raise RelayError(409, "Action unavailable for current unit or call state.")
+                if action in {"begin_transport", "set_hospital", "update_location"}:
+                    self._populate_routes_locked()
+            return self.ambulance_state(unit_id)
+
+        if action in {"queue_transfer", "auto_deliver", "approve_consent"}:
+            if action == "approve_consent":
+                encounter = str(UUID(str(data.get("encounter_id") or "")))
+                version = assignment_version(data.get("version"))
+                self.store.operate(encounter, None, "approve", {"version": version})
+                if self.desktop_data and (self.desktop_data / "handover-outbox.sqlite3").exists():
+                    from app.handover_transfer import Outbox, RelayClient
+
+                    sender_client = RelayClient(f"http://127.0.0.1:{self.server_port}", self.tokens["sender"])
+                    Outbox(self.desktop_data).sync(sender_client)
+                return self.ambulance_state(unit_id)
+            if not self.desktop_data:
+                raise RelayError(400, "Desktop encounter store is not linked to this cloud relay.")
+            encounter = str(UUID(str(data.get("encounter_id") or "")))
+            facility = str(data.get("facility") or "")
+            if facility not in FACILITIES:
+                with self.dispatch_lock:
+                    unit_obj = self.dispatch.find_unit(unit_id)
+                    hosp = self.dispatch.find_hospital(unit_obj.target_hospital_id if unit_obj else None)
+                    facility = hosp.exchange_facility if hosp else "demo-fhir"
+            from app.handover_transfer import Outbox, RelayClient, auto_deliver_handover
+
+            sender_client = RelayClient(f"http://127.0.0.1:{self.server_port}", self.tokens["sender"])
+            outbox = Outbox(self.desktop_data)
+            try:
+                if action == "auto_deliver":
+                    hospital_tokens = {k: v for k, v in self.tokens.items() if k in FACILITIES}
+                    auto_deliver_handover(outbox, sender_client, encounter, facility, hospital_tokens)
+                else:
+                    outbox.queue(encounter, facility)
+                    outbox.sync(sender_client)
+            except (KeyError, ValueError) as error:
+                raise RelayError(409, str(error)) from None
+            return self.ambulance_state(unit_id)
+
+        raise RelayError(400, "Unsupported ambulance action.")
+
 
 class RelayHandler(BaseHTTPRequestHandler):
     def setup(self):
@@ -622,13 +741,46 @@ class RelayHandler(BaseHTTPRequestHandler):
         if self.command == "GET" and parts == ["api", "session"]:
             if role == "sender":
                 return "application/json", json_bytes({
-                    "role": "operator", "actor": "operator", "label": "112 Operator & Handover Control",
+                    "role": "operator", "actor": "operator", "label": "112 Operator Dispatch & Transfer Control",
+                }), None
+            if role.startswith("ambulance:"):
+                unit_id = role.split(":", 1)[1]
+                unit_obj = self.server.dispatch.find_unit(unit_id)
+                return "application/json", json_bytes({
+                    "role": "ambulance",
+                    "actor": unit_id,
+                    "unit_id": unit_id,
+                    "tier": unit_obj.tier if unit_obj else "ALS",
+                    "crew": unit_obj.crew if unit_obj else "Paramedic Crew",
+                    "label": f"Ambulance MDT · {unit_id}",
                 }), None
             return "application/json", json_bytes({
                 "role": "hospital", "actor": role, "facility": role,
                 "hospital": FACILITIES[role][0], "mode": FACILITIES[role][1],
                 "label": f"{FACILITIES[role][0]} · {FACILITIES[role][1].upper()}",
             }), None
+
+        if parts[:2] == ["api", "ambulance"]:
+            if not role.startswith("ambulance:"):
+                raise RelayError(403, "Forbidden: ambulance unit role required.")
+            unit_id = role.split(":", 1)[1]
+            if self.command == "GET" and parts == ["api", "ambulance", "state"]:
+                return "application/json", json_bytes(self.server.ambulance_state(unit_id)), None
+            if self.command == "POST" and parts == ["api", "ambulance", "action"]:
+                return "application/json", json_bytes(self.server.handle_ambulance_action(unit_id, self.payload())), None
+            if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
+                style = parts[3]
+                try:
+                    z, x, y = int(parts[4]), int(parts[5][:-4].split("_")[0]), int(parts[5][:-4].split("_")[1])
+                    tile_file = self.server.tile_cache.tile_path(style, z, x, y)
+                except (ValueError, IndexError):
+                    raise RelayError(400, "Invalid map tile coordinates.") from None
+                if tile_file.is_file():
+                    return "image/png", tile_file.read_bytes(), None
+                if self.server.live_network and (raw := self.server.tile_cache.fetch_tile(style, z, x, y)):
+                    return "image/png", raw, None
+                raise RelayError(404, "Map tile unavailable.")
+            raise RelayError(404, "Route unavailable.")
 
         if parts[:2] == ["api", "operator"]:
             if role != "sender":
@@ -652,9 +804,11 @@ class RelayHandler(BaseHTTPRequestHandler):
             raise RelayError(404, "Route unavailable.")
 
         if self.command == "GET" and parts == ["api", "inbox"]:
-            if role == "sender":
+            if role not in FACILITIES:
                 raise RelayError(403, "Forbidden: hospital staff role required.")
-            return "application/json", json_bytes(store.inbox(role)), None
+            payload = store.inbox(role)
+            payload["incoming_units"] = self.server.hospital_incoming_units(role)
+            return "application/json", json_bytes(payload), None
 
         if len(parts) not in {3, 4} or parts[0] != "api" or not re.fullmatch(r"[a-f0-9-]{36}", parts[2]):
             raise RelayError(404, "Route unavailable.")
@@ -664,7 +818,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             raise RelayError(404, "Route unavailable.") from None
         namespace, action = parts[1], parts[3] if len(parts) == 4 else None
         if namespace == "charts":
-            if role == "sender":
+            if role not in FACILITIES:
                 raise RelayError(403, "Forbidden: hospital staff role required.")
             if action is None and self.command == "GET":
                 return "application/fhir+json", store.chart(role, encounter), "imported-handover.fhir.json"
@@ -680,7 +834,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             if self.command == "POST" and action == "approve":
                 return "application/json", json_bytes(store.operate(encounter, None, action, self.payload())), None
         if namespace == "inbox" and self.command == "POST":
-            if role == "sender":
+            if role not in FACILITIES:
                 raise RelayError(403, "Forbidden: hospital staff role required.")
             if action in {"request", "accept", "import", "pdf", "fhir", "supplement"}:
                 result = store.operate(encounter, role, action, self.payload())
@@ -704,9 +858,14 @@ class RelayHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Serve the synthetic relay behind a trusted HTTPS proxy.")
+    parser = argparse.ArgumentParser(description="Serve the 3-role SecVerse Edge EMS cloud relay (Operator, Ambulance MDT, Hospital).")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--bind", default="127.0.0.1", help="Bind address (e.g. 0.0.0.0 for LAN/cloud deployments)")
+    parser.add_argument("--public-host", default=os.environ.get("SECVERSE_RELAY_HOST"),
+                        help="Comma-separated allowed Host headers for cloud/LAN access")
     parser.add_argument("--database", type=Path, default=Path("data/handover-relay/relay.sqlite3"))
+    parser.add_argument("--desktop-data", type=Path, default=None)
+    parser.add_argument("--live-network", action="store_true", help="Enable live OSRM driving routes and OSM map tiles")
     parser.add_argument("--tls-cert", type=Path, default=None)
     parser.add_argument("--tls-key", type=Path, default=None)
     args = parser.parse_args()
@@ -721,13 +880,17 @@ def main() -> None:
             raise ValueError
     except (KeyError, ValueError):
         parser.error("Configure the relay's 32-byte hexadecimal data key and three distinct role tokens.")
+    amb_tokens = None
+    if raw_amb := os.environ.get("SECVERSE_AMBULANCE_TOKENS"):
+        amb_tokens = json.loads(raw_amb)
     args.database.parent.mkdir(parents=True, exist_ok=True)
     try:
         with RelayServer(args.port, RelayStore(args.database, key), sender, hospitals,
-                         os.environ.get("SECVERSE_RELAY_HOST"),
-                         tls_cert=args.tls_cert, tls_key=args.tls_key) as server:
+                         args.public_host, desktop_data=args.desktop_data, live_network=args.live_network,
+                         tls_cert=args.tls_cert, tls_key=args.tls_key, bind_host=args.bind,
+                         ambulance_tokens=amb_tokens) as server:
             scheme = "https" if server.tls_enabled else "http"
-            print(f"Synthetic handover relay listening on {scheme}://127.0.0.1:{server.server_port}", flush=True)
+            print(f"SecVerse Cloud Relay listening on {scheme}://{args.bind}:{server.server_port}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         pass

@@ -791,6 +791,7 @@ class Window(QMainWindow):
             server = RelayServer(
                 0, store, auth["sender"], auth["hospitals"],
                 desktop_data=self.settings.data, live_network=True,
+                ambulance_tokens=auth.get("ambulances"),
             )
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()

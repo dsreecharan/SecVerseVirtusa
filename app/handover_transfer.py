@@ -34,7 +34,8 @@ def transfer_configuration() -> tuple[str, str] | None:
     except ValueError:
         return None
     local = parsed.scheme == "http" and parsed.hostname in LOOPBACK_HOSTS
-    if (not token or not parsed.hostname or not (local or parsed.scheme == "https")
+    allow_lan_http = parsed.scheme == "http" and os.environ.get("SECVERSE_CLOUD_ALLOW_HTTP") == "1"
+    if (not token or not parsed.hostname or not (local or allow_lan_http or parsed.scheme == "https")
             or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment):
         return None
     return url, token
@@ -50,6 +51,21 @@ def local_hospital_tokens(configuration: tuple[str, str]) -> dict[str, str]:
         hospitals = auth["hospitals"]
         if auth["sender"] == sender:
             return {facility: hospitals[facility] for facility in FACILITIES if isinstance(hospitals.get(facility), str)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
+def local_ambulance_tokens(configuration: tuple[str, str]) -> dict[str, str]:
+    url, sender = configuration
+    path = os.environ.get(LOCAL_RELAY_CREDENTIALS)
+    if not path or urlsplit(url).hostname not in LOOPBACK_HOSTS:
+        return {}
+    try:
+        auth = json.loads(dpapi(Path(path).read_bytes(), decrypt=True))
+        ambulances = auth.get("ambulances") or {}
+        if auth.get("sender") == sender and isinstance(ambulances, dict):
+            return {str(unit): str(tok) for unit, tok in ambulances.items() if isinstance(tok, str)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return {}

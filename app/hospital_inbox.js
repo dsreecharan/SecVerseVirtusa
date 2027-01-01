@@ -12,6 +12,8 @@ const statusNode = document.querySelector("#status");
 const hospitalDash = document.querySelector("#hospital-dashboard");
 const hospitalName = document.querySelector("#hospital-name");
 const hospitalMode = document.querySelector("#hospital-mode");
+const hospIncomingCard = document.querySelector("#hosp-incoming-card");
+const hospIncomingBody = document.querySelector("#hosp-incoming-body");
 const transfersNode = document.querySelector("#transfers");
 const chartSection = document.querySelector("#chart-section");
 const chartsNode = document.querySelector("#charts");
@@ -27,10 +29,32 @@ const opSearch = document.querySelector("#op-search");
 const opMapStyle = document.querySelector("#op-map-style");
 const opToggleCad = document.querySelector("#op-toggle-cad");
 const opCallDetail = document.querySelector("#op-call-detail");
+const opUnitSelect = document.querySelector("#op-unit-select");
 const opEncounterSelect = document.querySelector("#op-encounter");
 const opFacilitySelect = document.querySelector("#op-facility");
 const cadCanvas = document.querySelector("#cad-map");
 const mapHud = document.querySelector("#map-hud");
+
+// Ambulance in-vehicle MDT elements
+const ambulanceDash = document.querySelector("#ambulance-dashboard");
+const ambMapStyle = document.querySelector("#amb-map-style");
+const ambGpsBtn = document.querySelector("#amb-gps-btn");
+const ambNavLeg = document.querySelector("#amb-nav-leg");
+const ambNavInstruction = document.querySelector("#amb-nav-instruction");
+const ambNavSub = document.querySelector("#amb-nav-sub");
+const ambUnitHeading = document.querySelector("#amb-unit-heading");
+const ambCallDetail = document.querySelector("#amb-call-detail");
+const ambArrivedSceneBtn = document.querySelector("#amb-arrived-scene");
+const ambBeginTransportBtn = document.querySelector("#amb-begin-transport");
+const ambArrivedHospBtn = document.querySelector("#amb-arrived-hosp");
+const ambHospDetail = document.querySelector("#amb-hosp-detail");
+const ambHospitalSelect = document.querySelector("#amb-hospital-select");
+const ambSetHospBtn = document.querySelector("#amb-set-hosp-btn");
+const ambEncounterSelect = document.querySelector("#amb-encounter");
+const ambAutoDeliverBtn = document.querySelector("#amb-auto-deliver");
+const ambQueueTransferBtn = document.querySelector("#amb-queue-transfer");
+const ambCanvas = document.querySelector("#amb-map");
+const ambMapHud = document.querySelector("#amb-map-hud");
 
 let token = "";
 let sessionInfo = null;
@@ -39,8 +63,9 @@ let pollTimer = null;
 let hospFilter = "all";
 let latestHospitalData = null;
 
-// Operator local UI & map state
+// Operator & Ambulance shared map/state tracking
 let opState = null;
+let ambState = null;
 let selectedCallId = null;
 let selectedHospitalId = null;
 let mapStyle = "street";
@@ -48,7 +73,13 @@ let mapZoom = 13;
 let viewLat = 17.4425;
 let viewLon = 78.3845;
 let mapInitializedCenter = false;
+let ambZoom = 14;
+let ambViewLat = 17.4425;
+let ambViewLon = 78.3845;
+let ambFollowUnit = true;
+let gpsWatchId = null;
 let dragOrigin = null;
+let dragTarget = null;
 const tileBitmaps = new Map();
 const tilePending = new Set();
 
@@ -122,14 +153,25 @@ async function signIn() {
     sessionBar.hidden = false;
     if (sessionInfo.role === "operator") {
         hospitalDash.hidden = true;
+        ambulanceDash.hidden = true;
         operatorDash.hidden = false;
         pageTitle.textContent = "112 Operator Dispatch & Transfer Control";
         pageSubtitle.textContent = "RBAC Role: Operator · Live emergency CAD & clinical handover routing";
         rolePill.textContent = "ROLE · OPERATOR";
         await loadOperator();
         startPolling(2000);
+    } else if (sessionInfo.role === "ambulance") {
+        hospitalDash.hidden = true;
+        operatorDash.hidden = true;
+        ambulanceDash.hidden = false;
+        pageTitle.textContent = "Ambulance In-Vehicle MDT (" + sessionInfo.unit_id + ")";
+        pageSubtitle.textContent = "RBAC Role: Ambulance Crew · " + (sessionInfo.tier || "EMS") + " · " + (sessionInfo.crew || "Active Unit");
+        rolePill.textContent = "ROLE · AMBULANCE (" + sessionInfo.unit_id + ")";
+        await loadAmbulance();
+        startPolling(1500);
     } else {
         operatorDash.hidden = true;
+        ambulanceDash.hidden = true;
         hospitalDash.hidden = false;
         pageTitle.textContent = "Hospital Dashboard";
         pageSubtitle.textContent = "RBAC Role: Hospital Staff · Incoming ambulance clinical handovers";
@@ -145,6 +187,7 @@ function startPolling(ms) {
         if (!token || busy) return;
         run(async () => {
             if (sessionInfo && sessionInfo.role === "operator") await loadOperator();
+            else if (sessionInfo && sessionInfo.role === "ambulance") await loadAmbulance();
             else if (sessionInfo && sessionInfo.role === "hospital") await loadHospital();
         }, true);
     }, ms);
@@ -157,20 +200,32 @@ function stopPolling() {
     }
 }
 
+function stopGpsWatch() {
+    if (gpsWatchId !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchId);
+        gpsWatchId = null;
+    }
+    if (ambGpsBtn) ambGpsBtn.textContent = "Use live GPS";
+}
+
 function signOut() {
     stopPolling();
+    stopGpsWatch();
     token = "";
     sessionInfo = null;
     opState = null;
+    ambState = null;
     latestHospitalData = null;
     mapInitializedCenter = false;
+    ambFollowUnit = true;
     hospitalDash.hidden = true;
     operatorDash.hidden = true;
+    ambulanceDash.hidden = true;
     sessionBar.hidden = true;
     chartDetail.hidden = true;
     form.hidden = false;
-    pageTitle.textContent = "Hospital Dashboard";
-    pageSubtitle.textContent = "ABDM / FHIR handover exchange & 112 operator control";
+    pageTitle.textContent = "SecVerse 112 Cloud Portal";
+    pageSubtitle.textContent = "Role-based 112 dispatch, ambulance MDT navigation & ABDM hospital exchange";
     statusNode.textContent = "";
     tokenField.focus();
 }
@@ -201,6 +256,23 @@ function renderHospital() {
     document.querySelector("#kpi-hosp-accepted").textContent = String(
         list.filter(t => t.state === "accepted").length
     );
+
+    const incoming = data.incoming_units || [];
+    hospIncomingBody.replaceChildren(...incoming.map(u => {
+        const tr = document.createElement("tr");
+        const complaintText = (u.priority ? u.priority + " · " : "") + (u.complaint || "Active call");
+        const etaText = u.eta_min !== null && u.eta_min !== undefined ? u.eta_min + " min" : "—";
+        tr.append(
+            el("td", u.unit_id),
+            el("td", u.tier),
+            el("td", u.status),
+            el("td", complaintText),
+            el("td", u.hospital_name),
+            el("td", etaText),
+        );
+        return tr;
+    }));
+    hospIncomingCard.hidden = !incoming.length;
 
     const query = hospSearch.value.trim().toLowerCase();
     const filtered = list.filter(t => {
@@ -358,6 +430,24 @@ function renderOperator() {
         opCallDetail.textContent = "No active 112 calls. Click '+ 112 Call' to create one.";
     }
 
+    const prevUnit = opUnitSelect.value;
+    opUnitSelect.replaceChildren();
+    const autoOpt = el("option", "Nearest suitable available");
+    autoOpt.value = "";
+    opUnitSelect.append(autoOpt);
+    d.ambulances.forEach(u => {
+        const isCurrent = selCall && u.unit_id === selCall.assigned_unit_id;
+        if (u.status === "Available" || isCurrent) {
+            const label = u.unit_id + " (" + u.tier + " · " + u.status + ")";
+            const opt = el("option", label);
+            opt.value = u.unit_id;
+            opUnitSelect.append(opt);
+        }
+    });
+    if (prevUnit && Array.from(opUnitSelect.options).some(o => o.value === prevUnit)) {
+        opUnitSelect.value = prevUnit;
+    }
+
     // Calls table
     const callsBody = document.querySelector("#op-calls-body");
     callsBody.replaceChildren(...activeCalls.map(c => {
@@ -479,11 +569,11 @@ function latLonToWorld(lat, lon, zoom) {
     ];
 }
 
-function requestTile(style, z, x, y) {
+function requestTile(style, z, x, y, rolePrefix = "operator") {
     const key = `${style}/${z}/${x}_${y}`;
     if (tileBitmaps.has(key) || tilePending.has(key)) return;
     tilePending.add(key);
-    fetch(`/api/operator/tile/${style}/${z}/${x}_${y}.png`, {
+    fetch(`/api/${rolePrefix}/tile/${style}/${z}/${x}_${y}.png`, {
         headers: {Authorization: "Bearer " + token}, cache: "force-cache",
     }).then(r => (r.ok ? r.blob() : null))
       .then(blob => (blob ? createImageBitmap(blob) : null))
@@ -491,24 +581,24 @@ function requestTile(style, z, x, y) {
           tilePending.delete(key);
           if (bmp) {
               tileBitmaps.set(key, bmp);
-              drawCadMap();
+              if (!operatorDash.hidden) drawCadMap();
+              if (!ambulanceDash.hidden) drawAmbMap();
           }
       }).catch(() => tilePending.delete(key));
 }
 
-function drawCadMap() {
-    if (!opState || operatorDash.hidden) return;
-    const d = opState.dispatch;
-    const ctx = cadCanvas.getContext("2d");
-    const w = cadCanvas.width;
-    const h = cadCanvas.height;
-    ctx.fillStyle = "#0e1722";
+function renderMapCanvas(canvas, hudNode, cfg) {
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.fillStyle = "#0b1e3b";
     ctx.fillRect(0, 0, w, h);
 
-    const [cx, cy] = latLonToWorld(viewLat, viewLon, mapZoom);
+    const zoom = cfg.zoom;
+    const [cx, cy] = latLonToWorld(cfg.centerLat, cfg.centerLon, zoom);
     const left = cx - w / 2;
     const top = cy - h / 2;
-    const maxTiles = 1 << mapZoom;
+    const maxTiles = 1 << zoom;
     const x0 = Math.floor(left / 256);
     const x1 = Math.floor((left + w) / 256);
     const y0 = Math.max(0, Math.floor(top / 256));
@@ -517,32 +607,31 @@ function drawCadMap() {
     for (let ty = y0; ty <= y1; ty++) {
         for (let tx = x0; tx <= x1; tx++) {
             const wx = ((tx % maxTiles) + maxTiles) % maxTiles;
-            const key = `${mapStyle}/${mapZoom}/${wx}_${ty}`;
+            const key = `${cfg.style}/${zoom}/${wx}_${ty}`;
             const px = Math.round(tx * 256 - left);
             const py = Math.round(ty * 256 - top);
             const bmp = tileBitmaps.get(key);
             if (bmp) {
                 ctx.drawImage(bmp, px, py, 256, 256);
             } else {
-                ctx.strokeStyle = "rgba(80, 120, 150, 0.22)";
+                ctx.strokeStyle = "rgba(125, 211, 252, 0.2)";
                 ctx.strokeRect(px, py, 256, 256);
-                requestTile(mapStyle, mapZoom, wx, ty);
+                requestTile(cfg.style, zoom, wx, ty, cfg.rolePrefix);
             }
         }
     }
 
     function toCanvas(lat, lon) {
-        const [wx, wy] = latLonToWorld(lat, lon, mapZoom);
+        const [wx, wy] = latLonToWorld(lat, lon, zoom);
         return [wx - left, wy - top];
     }
 
-    // Active routes
-    d.ambulances.forEach(u => {
-        if (u.route_points && u.route_points.length > 1) {
+    (cfg.routes || []).forEach(r => {
+        if (r.points && r.points.length > 1) {
             ctx.beginPath();
-            ctx.strokeStyle = u.status === "Transporting" ? "#41a4ff" : "#35e2c4";
-            ctx.lineWidth = 3.5;
-            u.route_points.forEach((pt, idx) => {
+            ctx.strokeStyle = r.color || "#38bdf8";
+            ctx.lineWidth = r.width || 3.5;
+            r.points.forEach((pt, idx) => {
                 const [px, py] = toCanvas(pt[0], pt[1]);
                 if (idx === 0) ctx.moveTo(px, py);
                 else ctx.lineTo(px, py);
@@ -551,28 +640,26 @@ function drawCadMap() {
         }
     });
 
-    // Hospitals
     ctx.font = "600 11px Segoe UI, sans-serif";
-    d.hospitals.forEach(hosp => {
+    (cfg.hospitals || []).forEach(hosp => {
         const [px, py] = toCanvas(hosp.lat, hosp.lon);
-        const sel = hosp.hospital_id === selectedHospitalId;
-        ctx.fillStyle = hosp.status === "Divert" ? "#7a2c38" : sel ? "#1e88e5" : "#165094";
+        const sel = hosp.hospital_id === cfg.selectedHospitalId;
+        ctx.fillStyle = hosp.status === "Divert" ? "#7a2c38" : sel ? "#1d4ed8" : "#0f3460";
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 2;
         ctx.fillRect(px - 10, py - 10, 20, 20);
         ctx.strokeRect(px - 10, py - 10, 20, 20);
         ctx.fillStyle = "#ffffff";
         ctx.fillText("H", px - 4, py + 4);
-        ctx.fillStyle = "rgba(12, 19, 27, .85)";
+        ctx.fillStyle = "rgba(7, 19, 38, .88)";
         ctx.fillRect(px + 13, py - 9, ctx.measureText(hosp.name).width + 8, 18);
         ctx.fillStyle = "#e6f2fa";
         ctx.fillText(hosp.name, px + 17, py + 3);
     });
 
-    // 112 Calls
-    d.calls.filter(c => c.status !== "Cleared").forEach(c => {
+    (cfg.calls || []).forEach(c => {
         const [px, py] = toCanvas(c.lat, c.lon);
-        const sel = c.call_id === selectedCallId;
+        const sel = c.call_id === cfg.selectedCallId;
         ctx.beginPath();
         ctx.arc(px, py, sel ? 10 : 7.5, 0, Math.PI * 2);
         ctx.fillStyle = c.priority === "P1 Critical" ? "#ff4d5a" : "#f5a623";
@@ -580,31 +667,166 @@ function drawCadMap() {
         ctx.lineWidth = sel ? 3 : 1.5;
         ctx.strokeStyle = "#ffffff";
         ctx.stroke();
-        ctx.fillStyle = "rgba(12, 19, 27, .85)";
+        ctx.fillStyle = "rgba(7, 19, 38, .88)";
         const lbl = c.call_id + " · " + c.priority.split(" ")[0];
         ctx.fillRect(px + 12, py - 9, ctx.measureText(lbl).width + 8, 18);
         ctx.fillStyle = "#ffd9dc";
         ctx.fillText(lbl, px + 16, py + 3);
     });
 
-    // Ambulances
-    d.ambulances.forEach(u => {
+    (cfg.ambulances || []).forEach(u => {
         const [px, py] = toCanvas(u.lat, u.lon);
         ctx.beginPath();
-        ctx.arc(px, py, 7.5, 0, Math.PI * 2);
-        ctx.fillStyle = u.status === "Available" ? "#26c485" : "#40a9ff";
+        ctx.arc(px, py, u.highlight ? 10 : 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = u.highlight ? "#38bdf8" : (u.status === "Available" ? "#60a5fa" : "#2563eb");
         ctx.fill();
         ctx.lineWidth = 2;
         ctx.strokeStyle = "#ffffff";
         ctx.stroke();
         const lbl = u.unit_id;
-        ctx.fillStyle = "rgba(12, 19, 27, .88)";
+        ctx.fillStyle = "rgba(7, 19, 38, .9)";
         ctx.fillRect(px + 11, py - 9, ctx.measureText(lbl).width + 8, 18);
-        ctx.fillStyle = "#9ef5df";
+        ctx.fillStyle = "#bae6fd";
         ctx.fillText(lbl, px + 15, py + 3);
     });
 
-    mapHud.textContent = `Zoom ${mapZoom} · Layer: ${d.tile_styles[mapStyle] || mapStyle} · Drag to pan, scroll to zoom`;
+    hudNode.textContent = cfg.hudText;
+}
+
+function drawCadMap() {
+    if (!opState || operatorDash.hidden) return;
+    const d = opState.dispatch;
+    const routes = d.ambulances
+        .filter(u => u.route_points && u.route_points.length > 1)
+        .map(u => ({points: u.route_points, color: u.status === "Transporting" ? "#7dd3fc" : "#38bdf8"}));
+    renderMapCanvas(cadCanvas, mapHud, {
+        rolePrefix: "operator",
+        style: mapStyle,
+        zoom: mapZoom,
+        centerLat: viewLat,
+        centerLon: viewLon,
+        routes,
+        hospitals: d.hospitals,
+        calls: d.calls.filter(c => c.status !== "Cleared"),
+        ambulances: d.ambulances,
+        selectedCallId,
+        selectedHospitalId,
+        hudText: `Zoom ${mapZoom} · Layer: ${d.tile_styles[mapStyle] || mapStyle} · Drag to pan, scroll to zoom`,
+    });
+}
+
+/* ── AMBULANCE IN-VEHICLE MDT VIEW ─────────────────────────────────────────── */
+
+async function loadAmbulance() {
+    ambState = await (await api("/api/ambulance/state")).json();
+    renderAmbulance();
+}
+
+async function ambulancePost(payload) {
+    ambState = await (await api("/api/ambulance/action", payload)).json();
+    renderAmbulance();
+}
+
+function renderAmbulance() {
+    if (!ambState) return;
+    const u = ambState.unit;
+    const call = ambState.active_call;
+    const hosp = ambState.target_hospital;
+    const nav = ambState.navigation;
+
+    if (ambFollowUnit) {
+        ambViewLat = u.lat;
+        ambViewLon = u.lon;
+    }
+    if (!ambMapStyle.options.length) {
+        Object.entries(ambState.tile_styles).forEach(([k, label]) => {
+            const opt = el("option", label);
+            opt.value = k;
+            ambMapStyle.append(opt);
+        });
+        ambMapStyle.value = mapStyle;
+    }
+
+    document.querySelector("#kpi-amb-status").textContent = u.status;
+    document.querySelector("#kpi-amb-leg").textContent = nav.leg;
+    document.querySelector("#kpi-amb-dist").textContent = (nav.distance_km || 0) + " km";
+    document.querySelector("#kpi-amb-eta").textContent = nav.eta_min !== null && nav.eta_min !== undefined ? nav.eta_min + " min" : "—";
+
+    ambNavLeg.textContent = "ACTIVE NAVIGATION · " + nav.leg.toUpperCase();
+    ambNavInstruction.textContent = nav.instruction;
+    ambNavSub.textContent = hosp
+        ? `Destination ED: ${hosp.name} (${hosp.exchange_mode.toUpperCase()}) · Bearing ${nav.bearing_deg}° ${nav.direction}`
+        : `Bearing ${nav.bearing_deg}° ${nav.direction} · Unit speed ${u.speed_kmh} km/h`;
+
+    ambUnitHeading.textContent = call ? `${call.call_id} · ${call.priority}` : `${u.unit_id} · Standby`;
+    ambCallDetail.textContent = call
+        ? `${call.complaint} · ${call.location} · Call status: ${call.status}`
+        : "No active emergency call assigned. Monitor radio or wait for 112 dispatch.";
+
+    ambArrivedSceneBtn.disabled = !call || u.status !== "En Route";
+    ambBeginTransportBtn.disabled = !call || (u.status !== "On Scene" && u.status !== "En Route");
+    ambArrivedHospBtn.disabled = !call;
+
+    const prevHosp = ambHospitalSelect.value;
+    ambHospitalSelect.replaceChildren();
+    ambState.hospitals.filter(h => h.status !== "Divert").forEach(h => {
+        const opt = el("option", `${h.name} (${h.exchange_mode.toUpperCase()} · ED ${h.ed_beds_free})`);
+        opt.value = h.hospital_id;
+        ambHospitalSelect.append(opt);
+    });
+    if (hosp && Array.from(ambHospitalSelect.options).some(o => o.value === hosp.hospital_id)) {
+        ambHospitalSelect.value = hosp.hospital_id;
+    } else if (prevHosp && Array.from(ambHospitalSelect.options).some(o => o.value === prevHosp)) {
+        ambHospitalSelect.value = prevHosp;
+    }
+    ambHospDetail.textContent = hosp
+        ? `${hosp.name} · ${hosp.capability} · Exchange: ${hosp.exchange_mode.toUpperCase()}`
+        : "No destination hospital assigned yet.";
+    ambSetHospBtn.disabled = !call || !ambHospitalSelect.options.length;
+
+    const prevEnc = ambEncounterSelect.value;
+    ambEncounterSelect.replaceChildren();
+    ambState.encounters.forEach(enc => {
+        const tag = enc.reviewed ? "Reviewed" : "Needs review";
+        const opt = el("option", enc.patient_id + " · " + enc.id.slice(0, 8) + " (" + tag + ")");
+        opt.value = enc.id;
+        ambEncounterSelect.append(opt);
+    });
+    if (!ambState.encounters.length) {
+        const opt = el("option", "No linked desktop encounters available");
+        opt.value = "";
+        ambEncounterSelect.append(opt);
+    } else if (prevEnc && ambState.encounters.some(e => e.id === prevEnc)) {
+        ambEncounterSelect.value = prevEnc;
+    }
+    const canTransfer = Boolean(ambState.desktop_linked && ambEncounterSelect.value);
+    ambAutoDeliverBtn.disabled = !canTransfer;
+    ambQueueTransferBtn.disabled = !canTransfer;
+
+    drawAmbMap();
+}
+
+function drawAmbMap() {
+    if (!ambState || ambulanceDash.hidden) return;
+    const u = ambState.unit;
+    const nav = ambState.navigation;
+    const routes = nav.route_points && nav.route_points.length > 1
+        ? [{points: nav.route_points, color: u.status === "Transporting" ? "#93c5fd" : "#38bdf8", width: 4.5}]
+        : [];
+    renderMapCanvas(ambCanvas, ambMapHud, {
+        rolePrefix: "ambulance",
+        style: mapStyle,
+        zoom: ambZoom,
+        centerLat: ambViewLat,
+        centerLon: ambViewLon,
+        routes,
+        hospitals: ambState.hospitals,
+        calls: ambState.active_call ? [ambState.active_call] : [],
+        ambulances: [{...u, highlight: true}],
+        selectedCallId: ambState.active_call ? ambState.active_call.call_id : null,
+        selectedHospitalId: ambState.target_hospital ? ambState.target_hospital.hospital_id : null,
+        hudText: `MDT Zoom ${ambZoom} · ${nav.leg} · ${ambFollowUnit ? "Following unit" : "Manual pan"}`,
+    });
 }
 
 /* ── EVENT LISTENERS ──────────────────────────────────────────────────────── */
@@ -624,7 +846,9 @@ form.addEventListener("submit", event => {
 });
 
 document.querySelector("#refresh").addEventListener("click", () => run(() => {
-    return sessionInfo && sessionInfo.role === "operator" ? loadOperator() : loadHospital();
+    if (sessionInfo && sessionInfo.role === "operator") return loadOperator();
+    if (sessionInfo && sessionInfo.role === "ambulance") return loadAmbulance();
+    return loadHospital();
 }));
 document.querySelector("#signout").addEventListener("click", signOut);
 document.querySelector("#chart-detail-close").addEventListener("click", () => { chartDetail.hidden = true; });
@@ -649,7 +873,9 @@ opMapStyle.addEventListener("change", () => { mapStyle = opMapStyle.value; drawC
 document.querySelector("#op-refresh-hosp").addEventListener("click", () => run(() => operatorPost({action: "refresh_hospitals"})));
 document.querySelector("#op-toggle-cad").addEventListener("click", () => run(() => operatorPost({action: "toggle_cad"})));
 document.querySelector("#op-new-call").addEventListener("click", () => run(() => operatorPost({action: "new_call"})));
-document.querySelector("#op-dispatch-btn").addEventListener("click", () => run(() => operatorPost({action: "dispatch_nearest", call_id: selectedCallId})));
+document.querySelector("#op-dispatch-btn").addEventListener("click", () => run(() => operatorPost({
+    action: "dispatch_nearest", call_id: selectedCallId, unit_id: opUnitSelect.value || null,
+})));
 document.querySelector("#op-route-btn").addEventListener("click", () => run(() => operatorPost({action: "assign_hospital", call_id: selectedCallId, hospital_id: selectedHospitalId})));
 document.querySelector("#op-clear-btn").addEventListener("click", () => run(() => operatorPost({action: "clear_call", call_id: selectedCallId})));
 document.querySelector("#op-seed-btn").addEventListener("click", () => run(() => operatorPost({action: "seed_encounter"})));
@@ -691,19 +917,108 @@ cadCanvas.addEventListener("wheel", ev => {
     mapZoom = Math.min(17, Math.max(4, mapZoom + (ev.deltaY < 0 ? 1 : -1)));
     drawCadMap();
 }, {passive: false});
-cadCanvas.addEventListener("mousedown", ev => { dragOrigin = {x: ev.clientX, y: ev.clientY}; });
-window.addEventListener("mouseup", () => { dragOrigin = null; });
+cadCanvas.addEventListener("mousedown", ev => { dragOrigin = {x: ev.clientX, y: ev.clientY}; dragTarget = "operator"; });
+ambCanvas.addEventListener("wheel", ev => {
+    ev.preventDefault();
+    ambZoom = Math.min(17, Math.max(4, ambZoom + (ev.deltaY < 0 ? 1 : -1)));
+    drawAmbMap();
+}, {passive: false});
+ambCanvas.addEventListener("mousedown", ev => {
+    dragOrigin = {x: ev.clientX, y: ev.clientY};
+    dragTarget = "ambulance";
+    ambFollowUnit = false;
+});
+window.addEventListener("mouseup", () => { dragOrigin = null; dragTarget = null; });
 window.addEventListener("mousemove", ev => {
     if (!dragOrigin) return;
     const dx = ev.clientX - dragOrigin.x;
     const dy = ev.clientY - dragOrigin.y;
     dragOrigin = {x: ev.clientX, y: ev.clientY};
-    const scale = 256 * Math.pow(2, mapZoom);
-    viewLon -= (dx / scale) * 360;
-    const siny = Math.sin((viewLat * Math.PI) / 180);
+    const isAmb = dragTarget === "ambulance";
+    const zoom = isAmb ? ambZoom : mapZoom;
+    const lat = isAmb ? ambViewLat : viewLat;
+    const scale = 256 * Math.pow(2, zoom);
+    const nextLon = (isAmb ? ambViewLon : viewLon) - (dx / scale) * 360;
+    const siny = Math.sin((lat * Math.PI) / 180);
     const yNorm = 0.5 - Math.log((1 + siny) / (1 - siny)) / (4 * Math.PI) - dy / scale;
     const clipped = Math.min(0.99, Math.max(0.01, yNorm));
     const n = Math.PI - 2 * Math.PI * clipped;
-    viewLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-    drawCadMap();
+    const nextLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+    if (isAmb) {
+        ambViewLat = nextLat;
+        ambViewLon = nextLon;
+        drawAmbMap();
+    } else {
+        viewLat = nextLat;
+        viewLon = nextLon;
+        drawCadMap();
+    }
+});
+
+// Ambulance MDT controls
+ambMapStyle.addEventListener("change", () => { mapStyle = ambMapStyle.value; drawAmbMap(); });
+document.querySelector("#amb-zoom-in").addEventListener("click", () => { ambZoom = Math.min(17, ambZoom + 1); drawAmbMap(); });
+document.querySelector("#amb-zoom-out").addEventListener("click", () => { ambZoom = Math.max(4, ambZoom - 1); drawAmbMap(); });
+document.querySelector("#amb-recenter").addEventListener("click", () => {
+    if (ambState) {
+        ambFollowUnit = true;
+        ambViewLat = ambState.unit.lat;
+        ambViewLon = ambState.unit.lon;
+        ambZoom = 14;
+        drawAmbMap();
+    }
+});
+ambArrivedSceneBtn.addEventListener("click", () => run(() => ambulancePost({action: "arrived_scene"})));
+ambBeginTransportBtn.addEventListener("click", () => run(() => ambulancePost({
+    action: "begin_transport", hospital_id: ambHospitalSelect.value || null,
+})));
+ambArrivedHospBtn.addEventListener("click", () => run(() => ambulancePost({action: "arrived_hospital"})));
+ambSetHospBtn.addEventListener("click", () => run(() => ambulancePost({
+    action: "set_hospital", hospital_id: ambHospitalSelect.value,
+})));
+ambAutoDeliverBtn.addEventListener("click", () => run(() => {
+    const hosp = ambState && ambState.target_hospital;
+    return ambulancePost({
+        action: "auto_deliver",
+        encounter_id: ambEncounterSelect.value,
+        facility: hosp ? hosp.exchange_facility : "demo-fhir",
+    });
+}));
+ambQueueTransferBtn.addEventListener("click", () => run(() => {
+    const hosp = ambState && ambState.target_hospital;
+    return ambulancePost({
+        action: "queue_transfer",
+        encounter_id: ambEncounterSelect.value,
+        facility: hosp ? hosp.exchange_facility : "demo-fhir",
+    });
+}));
+ambGpsBtn.addEventListener("click", () => {
+    if (gpsWatchId !== null) {
+        stopGpsWatch();
+        statusNode.textContent = "Live browser GPS stopped.";
+        return;
+    }
+    if (!navigator.geolocation) {
+        statusNode.textContent = "Browser geolocation unavailable on this device.";
+        return;
+    }
+    ambGpsBtn.textContent = "Stop live GPS";
+    statusNode.textContent = "Waiting for device GPS fix...";
+    gpsWatchId = navigator.geolocation.watchPosition(
+        pos => {
+            const c = pos.coords;
+            run(() => ambulancePost({
+                action: "update_location",
+                lat: c.latitude,
+                lon: c.longitude,
+                speed_kmh: c.speed !== null && c.speed >= 0 ? Math.round(c.speed * 3.6) : null,
+                heading_deg: c.heading !== null && !Number.isNaN(c.heading) ? c.heading : null,
+            }), true);
+        },
+        err => {
+            statusNode.textContent = "GPS error: " + err.message;
+            stopGpsWatch();
+        },
+        {enableHighAccuracy: true, maximumAge: 3000, timeout: 10000}
+    );
 });

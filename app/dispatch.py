@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 EARTH_RADIUS_KM = 6371.0
 DEFAULT_CENTER = (17.4425, 78.3845)  # Hyderabad HITEC / Madhapur sector
+UNIT_IDS = ("ALS-101", "ALS-104", "BLS-202", "CCT-305", "ALS-118")
 
 SAMPLE_INCIDENTS = (
     ("P1 Critical", "Cardiac arrest · CPR in progress", "Cyber Towers Junction", 17.4504, 78.3812),
@@ -33,6 +34,12 @@ def bearing_degrees(lat1: float, lon1: float, lat2: float, lon2: float) -> float
     y = math.sin(dlambda) * math.cos(phi2)
     x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dlambda)
     return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def cardinal_direction(deg: float) -> str:
+    """Return an 8-point compass direction (N, NE, E, ...) for a bearing in degrees."""
+    dirs = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    return dirs[int(((deg % 360.0) + 22.5) // 45.0) % 8]
 
 
 def eta_minutes(distance_km: float, speed_kmh: float = 48.0) -> int:
@@ -282,12 +289,29 @@ class DispatchCenter:
                 unit.route_distance_km = distance_km
                 unit.route_eta_min = eta_min
 
-    def dispatch_nearest(self, call_id: str) -> tuple[Ambulance, Hospital] | None:
-        """Assign the closest suitable available ambulance and nearest open hospital to a call."""
+    def dispatch_nearest(self, call_id: str, unit_id: str | None = None) -> tuple[Ambulance, Hospital] | None:
+        """Assign an explicit unit or the closest suitable available ambulance plus nearest open hospital."""
         call = self.find_call(call_id)
         if not call or call.status == "Cleared":
             return None
-        unit = self.find_unit(call.assigned_unit_id) if call.assigned_unit_id else self.best_available_unit(call)
+        if unit_id:
+            requested = self.find_unit(unit_id)
+            if not requested or (requested.status != "Available" and requested.assigned_call_id != call.call_id):
+                return None
+            if call.assigned_unit_id and call.assigned_unit_id != requested.unit_id:
+                if prev := self.find_unit(call.assigned_unit_id):
+                    prev.status = "Available"
+                    prev.speed_kmh = 24.0
+                    prev.assigned_call_id = None
+                    prev.target_hospital_id = None
+                    prev.scene_ticks = 0
+                    prev.route_points = []
+                    prev.hospital_route_points = []
+                    prev.route_distance_km = None
+                    prev.route_eta_min = None
+            unit = requested
+        else:
+            unit = self.find_unit(call.assigned_unit_id) if call.assigned_unit_id else self.best_available_unit(call)
         if not unit:
             return None
         hospital = self.find_hospital(call.hospital_id) if call.hospital_id else self.nearby_hospitals(call.lat, call.lon)[0][0]
@@ -304,6 +328,178 @@ class DispatchCenter:
         call.hospital_id = hospital.hospital_id
         call.status = "Dispatched"
         return unit, hospital
+
+    def ambulance_action(
+        self,
+        unit_id: str,
+        action: str,
+        *,
+        hospital_id: str | None = None,
+        lat: float | None = None,
+        lon: float | None = None,
+        speed_kmh: float | None = None,
+        heading_deg: float | None = None,
+    ) -> bool:
+        """Execute an in-vehicle ambulance workflow transition or live telemetry update."""
+        unit = self.find_unit(unit_id)
+        if not unit:
+            return False
+        if action == "update_location":
+            if lat is None or lon is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+                return False
+            if heading_deg is not None:
+                unit.heading_deg = float(heading_deg) % 360.0
+            elif abs(lat - unit.lat) > 1e-6 or abs(lon - unit.lon) > 1e-6:
+                unit.heading_deg = bearing_degrees(unit.lat, unit.lon, lat, lon)
+            unit.lat, unit.lon = float(lat), float(lon)
+            if speed_kmh is not None and 0.0 <= speed_kmh <= 180.0:
+                unit.speed_kmh = float(speed_kmh)
+            unit.route_points = []
+            if unit.status == "Transporting":
+                unit.hospital_route_points = []
+            unit.route_distance_km = None
+            unit.route_eta_min = None
+            return True
+        call = self.find_call(unit.assigned_call_id)
+        if not call:
+            return False
+        if action == "arrived_scene":
+            if unit.status not in {"En Route", "On Scene"}:
+                return False
+            unit.status = "On Scene"
+            unit.speed_kmh = 0.0
+            unit.lat, unit.lon = call.lat, call.lon
+            unit.scene_ticks = 0
+            unit.route_points = []
+            unit.route_distance_km = 0.0
+            unit.route_eta_min = 0
+            call.status = "On Scene"
+            return True
+        if action == "begin_transport":
+            if unit.status not in {"En Route", "On Scene", "Transporting"}:
+                return False
+            hospital = (
+                self.find_hospital(hospital_id)
+                if hospital_id
+                else (self.find_hospital(unit.target_hospital_id) or self.nearby_hospitals(call.lat, call.lon)[0][0])
+            )
+            if not hospital or hospital.status == "Divert":
+                return False
+            unit.target_hospital_id = hospital.hospital_id
+            call.hospital_id = hospital.hospital_id
+            unit.status = "Transporting"
+            unit.speed_kmh = 54.0
+            unit.route_points = list(unit.hospital_route_points)
+            unit.route_distance_km = None
+            unit.route_eta_min = None
+            call.status = "Transporting"
+            return True
+        if action == "arrived_hospital":
+            if unit.status not in {"On Scene", "Transporting", "En Route"}:
+                return False
+            if hospital := self.find_hospital(unit.target_hospital_id):
+                unit.lat, unit.lon = hospital.lat, hospital.lon
+            return self.clear_call(call.call_id)
+        if action == "set_hospital":
+            if not hospital_id:
+                return False
+            return self.assign_hospital(call.call_id, hospital_id)
+        return False
+
+    def navigation_summary(self, unit_id: str) -> dict:
+        """Compute active turn/leg navigation summary for an ambulance MDT."""
+        unit = self.find_unit(unit_id)
+        if not unit:
+            return {
+                "leg": "Standby",
+                "instruction": "No active unit found.",
+                "distance_km": 0.0,
+                "eta_min": None,
+                "bearing_deg": 0.0,
+                "direction": "N",
+                "target_name": "",
+                "target_lat": None,
+                "target_lon": None,
+                "route_points": [],
+            }
+        call = self.find_call(unit.assigned_call_id)
+        hospital = self.find_hospital(unit.target_hospital_id) or (
+            self.find_hospital(call.hospital_id) if call else None
+        )
+        if unit.status == "En Route" and call:
+            pts = list(unit.route_points) if unit.route_points else [[unit.lat, unit.lon], [call.lat, call.lon]]
+            if pts and [pts[0][0], pts[0][1]] != [unit.lat, unit.lon]:
+                pts = [[unit.lat, unit.lon], *[[p[0], p[1]] for p in pts]]
+            else:
+                pts = [[p[0], p[1]] for p in pts]
+            dist = unit.route_distance_km if unit.route_distance_km is not None else round(
+                haversine_km(unit.lat, unit.lon, call.lat, call.lon), 2
+            )
+            brg = round(bearing_degrees(unit.lat, unit.lon, call.lat, call.lon), 1)
+            compass = cardinal_direction(brg)
+            eta = self.unit_eta_minutes(unit)
+            return {
+                "leg": "To Scene",
+                "instruction": f"Head {compass} ({dist:.1f} km) to {call.location}",
+                "distance_km": round(float(dist), 2),
+                "eta_min": eta,
+                "bearing_deg": brg,
+                "direction": compass,
+                "target_name": call.location,
+                "target_lat": call.lat,
+                "target_lon": call.lon,
+                "route_points": pts,
+            }
+        if unit.status == "On Scene" and call:
+            return {
+                "leg": "On Scene",
+                "instruction": f"On scene at {call.location} — stabilize patient and start transport when ready",
+                "distance_km": 0.0,
+                "eta_min": 0,
+                "bearing_deg": 0.0,
+                "direction": "N",
+                "target_name": hospital.name if hospital else call.location,
+                "target_lat": hospital.lat if hospital else call.lat,
+                "target_lon": hospital.lon if hospital else call.lon,
+                "route_points": (
+                    [[call.lat, call.lon], [hospital.lat, hospital.lon]] if hospital else []
+                ),
+            }
+        if unit.status == "Transporting" and hospital:
+            raw_pts = unit.route_points or unit.hospital_route_points
+            pts = [[p[0], p[1]] for p in raw_pts] if raw_pts else [[unit.lat, unit.lon], [hospital.lat, hospital.lon]]
+            if pts and pts[0] != [unit.lat, unit.lon]:
+                pts = [[unit.lat, unit.lon], *pts]
+            dist = unit.route_distance_km if unit.route_distance_km is not None else round(
+                haversine_km(unit.lat, unit.lon, hospital.lat, hospital.lon), 2
+            )
+            brg = round(bearing_degrees(unit.lat, unit.lon, hospital.lat, hospital.lon), 1)
+            compass = cardinal_direction(brg)
+            eta = self.unit_eta_minutes(unit)
+            return {
+                "leg": "To Hospital",
+                "instruction": f"Transport {compass} ({dist:.1f} km) to {hospital.name}",
+                "distance_km": round(float(dist), 2),
+                "eta_min": eta,
+                "bearing_deg": brg,
+                "direction": compass,
+                "target_name": hospital.name,
+                "target_lat": hospital.lat,
+                "target_lon": hospital.lon,
+                "route_points": pts,
+            }
+        return {
+            "leg": "Standby",
+            "instruction": "Available on station patrol — awaiting 112 dispatch",
+            "distance_km": 0.0,
+            "eta_min": None,
+            "bearing_deg": round(unit.heading_deg, 1),
+            "direction": cardinal_direction(unit.heading_deg),
+            "target_name": "Patrol Sector",
+            "target_lat": unit.home_lat,
+            "target_lon": unit.home_lon,
+            "route_points": [],
+        }
 
     def assign_hospital(self, call_id: str, hospital_id: str) -> bool:
         call = self.find_call(call_id)

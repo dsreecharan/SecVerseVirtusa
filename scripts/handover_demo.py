@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Thread
 
+from app.dispatch import UNIT_IDS
 from app.encounters import Encounters
 from app.handover_transfer import FACILITIES, LOCAL_RELAY_CREDENTIALS, document_bundle, reviewed_snapshot
 from app.settings import Settings
@@ -23,8 +24,12 @@ CREDENTIALS_FILE = "relay-credentials.bin"
 def credentials(root: Path) -> dict:
     path = root / CREDENTIALS_FILE
     if not path.exists():
-        config = {"sender": secrets.token_urlsafe(32), "key": secrets.token_hex(32),
-                  "hospitals": {facility: secrets.token_urlsafe(32) for facility in FACILITIES}}
+        config = {
+            "sender": secrets.token_urlsafe(32),
+            "key": secrets.token_hex(32),
+            "hospitals": {facility: secrets.token_urlsafe(32) for facility in FACILITIES},
+            "ambulances": {unit: secrets.token_urlsafe(32) for unit in UNIT_IDS},
+        }
         with NamedTemporaryFile(dir=root, prefix="credentials-", delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(dpapi(json_bytes(config)))
@@ -34,7 +39,18 @@ def credentials(root: Path) -> dict:
             pass
         finally:
             temporary.unlink()
-    return json.loads(dpapi(path.read_bytes(), decrypt=True))
+    loaded = json.loads(dpapi(path.read_bytes(), decrypt=True))
+    ambulances = loaded.get("ambulances") or {}
+    missing = [unit for unit in UNIT_IDS if unit not in ambulances]
+    if missing:
+        for unit in missing:
+            ambulances[unit] = secrets.token_urlsafe(32)
+        loaded["ambulances"] = ambulances
+        with NamedTemporaryFile(dir=root, prefix="credentials-", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(dpapi(json_bytes(loaded)))
+        os.replace(temporary, path)
+    return loaded
 
 
 def seed_encounter(store: Store) -> None:
@@ -64,14 +80,17 @@ def main() -> int:
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--handover-demo", action="store_true", help="Use an isolated, seeded jury demo workspace.")
     profile.add_argument("--handover-local", action="store_true", help="Use the regular SecVerse encounter store.")
-    parser.add_argument("--port", type=int, help="Relay port. Defaults to 8765 for the demo and 8766 for the regular workspace.")
+    parser.add_argument("--bind", default="127.0.0.1", help="Bind IP (use 0.0.0.0 for LAN/common cloud access).")
+    parser.add_argument("--public-host", default=None, help="Comma-separated allowed Host headers for LAN/cloud URLs.")
+    parser.add_argument("--port", type=int, help="Relay port. Defaults to 8765 for cloud and 8766 for regular workspace.")
     parser.add_argument("--data", type=Path, help="Override the relay workspace directory.")
-    parser.add_argument("--seed", action="store_true", help="Create a reviewed synthetic encounter if the demo is empty.")
+    parser.add_argument("--seed", action="store_true", help="Create a reviewed sample encounter if workspace is empty.")
     parser.add_argument("--listen", action="store_true", help="Enable the desktop microphone.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--relay-only", action="store_true")
     mode.add_argument("--desktop-only", action="store_true")
-    mode.add_argument("--hospital-token", choices=FACILITIES, help="Display the specified synthetic hospital's access token.")
+    mode.add_argument("--hospital-token", choices=FACILITIES, help="Display a receiving hospital access token.")
+    mode.add_argument("--ambulance-token", choices=UNIT_IDS, help="Display an ambulance MDT unit access token.")
     args = parser.parse_args()
     port = args.port if args.port is not None else (8766 if args.handover_local else 8765)
     if not 1 <= port <= 65535:
@@ -95,9 +114,13 @@ def main() -> int:
         if args.hospital_token:
             print(auth["hospitals"][args.hospital_token])
             return 0
+        if args.ambulance_token:
+            print(auth["ambulances"][args.ambulance_token])
+            return 0
         if args.seed or (args.handover_demo and not args.relay_only):
             seed_encounter(Store(desktop))
-        url = f"http://127.0.0.1:{port}"
+        host_hint = "127.0.0.1" if args.bind in {"127.0.0.1", "0.0.0.0", "::"} else args.bind
+        url = f"http://{host_hint}:{port}"
         env = {**os.environ, "SECVERSE_DATA": str(desktop), "SECVERSE_RELAY_URL": url,
                "SECVERSE_RELAY_TOKEN": auth["sender"], LOCAL_RELAY_CREDENTIALS: str(root / CREDENTIALS_FILE)}
         if args.desktop_only:
@@ -106,7 +129,8 @@ def main() -> int:
 
         store = RelayStore(root / "relay.sqlite3", bytes.fromhex(auth["key"]))
         with RelayServer(port, store, auth["sender"], auth["hospitals"],
-                         desktop_data=desktop, live_network=True) as server:
+                         args.public_host, desktop_data=desktop, live_network=True,
+                         bind_host=args.bind, ambulance_tokens=auth["ambulances"]) as server:
             describe_launch(url)
             if args.relay_only:
                 server.serve_forever()
@@ -129,8 +153,8 @@ def main() -> int:
 
 
 def describe_launch(url: str) -> None:
-    print(f"Hospital inbox  {url}/", flush=True)
-    print("Open Hospital exchange in SecVerse to copy a demo hospital token.", flush=True)
+    print(f"SecVerse Cloud Portal (Operator · Ambulance MDT · Hospital)  {url}/", flush=True)
+    print("Open Hospital exchange in SecVerse to copy role access tokens.", flush=True)
 
 
 if __name__ == "__main__":
