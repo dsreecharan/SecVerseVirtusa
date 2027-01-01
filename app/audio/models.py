@@ -21,7 +21,8 @@ from app.settings import Settings, offline_environment
 RATE = 16000
 VOICE = "tts/en/en_US/lessac/medium/en_US-lessac-medium.onnx"
 CLINICAL_HOTWORDS = (
-    "SecVerse, Hey SecVerse, skip this clarification, confirm all, close encounter, confirm close, "
+    "SecVerse, Hey SecVerse, correct the entry, correct that entry, correct previous entry, "
+    "skip this clarification, confirm all, close encounter, confirm close, "
     "tourniquet, splint, intubation, Dolo 500, Dolo 650, Crocin, Emeset, Sorbitrate, Asthalin, "
     "Lasix, Monocef, Augmentin, Venflon, SpO2, GRBS, Adrenaline, Lignocaine, Epinephrine, Penicillin"
 )

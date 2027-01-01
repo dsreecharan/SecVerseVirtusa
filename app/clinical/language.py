@@ -139,6 +139,23 @@ def normalize_ems_transcript(text: str) -> str:
         (re.compile(r"\b(?:see\s+collar|sea\s+collar)\b", re.IGNORECASE), "c-collar"),
         (re.compile(r"\bpendering\b", re.IGNORECASE), "pending"),
         (re.compile(r"\bclose\s+(?:and\s+|an\s+)?(?:counter|kelter|keltner|cantor)\b", re.IGNORECASE), "close encounter"),
+        # Command ASR slips for "correct the entry" across accents & cabin noise
+        (
+            re.compile(
+                r"\b(?:collect|connect|corrupt|direct|garrett|carrect|karate)\s+"
+                r"(?:the\s+|that\s+|this\s+|last\s+|previous\s+)?entr(?:y|ies)\b",
+                re.IGNORECASE,
+            ),
+            "correct the entry",
+        ),
+        (
+            re.compile(
+                r"\bcorrect\s+(?:the\s+|that\s+|this\s+|last\s+|previous\s+)?"
+                r"(?:N\s*3|N\s*tree|empty|andry|an\s+entry)\b",
+                re.IGNORECASE,
+            ),
+            "correct the entry",
+        ),
         # Indian brand & rural English ASR phonetic slips (e.g. "Dolo 500" heard as "dollar 500")
         (re.compile(r"\b(?:givindro|given\s+d[oa]ll[oa]r?|given\s+do\s+low|give\s+dolo)\b", re.IGNORECASE), "given Dolo"),
         (re.compile(

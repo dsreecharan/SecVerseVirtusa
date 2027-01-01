@@ -53,15 +53,28 @@ ALIASES = {
               "skip it", "skip this", "skip this entry", "skip the entry", "skip the last entry",
               "skip previous", "skip previous entry", "defer", "defer that", "defer this",
               "defer the entry", "defer the last entry", "leave that pending"},
-    "correct": {"correct the last medication entry", "correct last medication entry", "correct that medication"},
-    "correct_vital": {"correct the last vital sign", "correct that vital sign", "correct the measurement", "change the last reading"},
-    "correct_procedure": {"correct the last procedure", "correct that procedure"},
+    "correct": {"correct the last medication entry", "correct last medication entry", "correct that medication",
+                "correct the medication", "correct medication", "correct previous medication"},
+    "correct_vital": {"correct the last vital sign", "correct that vital sign", "correct the measurement",
+                      "change the last reading", "correct the vital", "correct vital"},
+    "correct_procedure": {"correct the last procedure", "correct that procedure", "correct the procedure",
+                          "correct procedure"},
     "correct_focus": {
         "no correct that", "correct that", "correct the last entry", "correct the entry",
-        "correct this entry", "correct entry", "correct last entry",
+        "correct this entry", "correct that entry", "correct entry", "correct last entry",
+        "correct previous entry", "correct the previous entry", "correct latest entry",
+        "correct the latest entry", "correct one entry", "correct pending entry",
+        "correct the pending entry", "correct my entry",
+        "no correct the entry", "no correct this entry", "no correct that entry",
+        "actually correct the entry", "wait correct the entry", "please correct the entry",
         "edit the entry", "edit that entry", "edit this entry", "edit the last entry",
+        "edit previous entry", "edit the previous entry",
         "fix the entry", "fix that entry", "fix this entry", "fix the last entry",
-        "modify the entry", "modify that entry", "update the entry", "update that entry",
+        "fix previous entry", "fix the previous entry",
+        "change the entry", "change that entry", "change this entry", "change the last entry",
+        "change last entry", "change previous entry", "change the previous entry", "change that",
+        "modify the entry", "modify that entry", "modify the last entry",
+        "update the entry", "update that entry", "update the last entry",
     },
     "summary": {"summarize the patient", "summarize patient", "summarise patient", "patient summary", "prepare handover",
                 "give me the patient summary", "give me the patient's summary", "give me a patient summary",
@@ -122,13 +135,53 @@ FILLERS = ("hey secverse ", "hey sec verse ", "secverse ", "sec verse ", "hey ja
            "please ", "okay ", "ok ", "yes ", "yeah ", "uh ", "um ")
 INLINE_ENTRY_CORRECTION = re.compile(
     r"^(?:(?:actually|no|wait|sorry|please|okay|ok)[,\s]+)*"
-    r"(?:correct\s+(?:the\s+|this\s+|that\s+)?(?:last\s+)?entry|"
-    r"fix\s+(?:the\s+|this\s+|that\s+)?(?:last\s+)?entry|"
-    r"change\s+(?:the\s+|this\s+|that\s+)?(?:last\s+)?entry|"
-    r"edit\s+(?:the\s+|this\s+|that\s+)?(?:last\s+)?entry)"
+    r"(?:correct|fix|change|edit|modify|update)\s+"
+    r"(?:(?:the|this|that|last|previous|latest|pending)\s+)*entry"
     r"[,:\s]+(?:to\s+)?(.+)$",
     re.I | re.S,
 )
+
+_FRAGMENT_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "did", "do", "for", "from", "fun",
+    "got", "had", "has", "have", "he", "her", "here", "his", "i", "if", "in", "inform", "into",
+    "is", "it", "its", "just", "me", "met", "my", "no", "not", "now", "of", "oh", "ok", "okay",
+    "on", "or", "our", "out", "she", "so", "than", "that", "the", "their", "them", "then",
+    "there", "these", "they", "this", "to", "uh", "um", "up", "us", "was", "we", "went",
+    "were", "what", "when", "where", "which", "who", "will", "with", "would", "you", "your",
+})
+
+
+_LEADING_FILLER_RE = re.compile(
+    r"^(?:hey\s+sec\s*verse|sec\s*verse|hey\s+jarvis|jarvis|actually|no|wait|sorry|please|okay|ok|yes|yeah|uh|um)[,\s:;-]+",
+    re.I,
+)
+
+
+def _strip_wake_and_fillers(text: str) -> str:
+    cleaned = " ".join(str(text or "").split()).strip()
+    for _ in range(4):
+        m = _LEADING_FILLER_RE.match(cleaned)
+        if not m:
+            break
+        cleaned = cleaned[m.end():].strip()
+    return cleaned
+
+
+def _is_clipped_noise_fragment(event: dict) -> bool:
+    """Return True for 1-2 word non-clinical microphone noise blips like 'met.' or 'and from.'."""
+    if event.get("kind") != "observation" or event.get("extraction_method") != "verbatim observation":
+        return False
+    if event.get("fields"):
+        return False
+    raw = str(event.get("text") or "").strip()
+    if not raw or any(ch.isdigit() for ch in raw):
+        return False
+    words = [w.strip(".,!?;:\"'()-").casefold() for w in raw.split() if w.strip(".,!?;:\"'()-")]
+    if not words or len(words) > 2:
+        return False
+    if len(words) == 1 and words[0] in _FRAGMENT_STOPWORDS:
+        return True
+    return all(w in _FRAGMENT_STOPWORDS for w in words)
 
 
 def parse_intent(text: str) -> str | None:
@@ -157,6 +210,18 @@ def parse_intent(text: str) -> str | None:
             return "read"
         if re.fullmatch(r"the previous (?:blood pressure|heart rate|oxygen saturation) reading was incorrect", candidate):
             return "correct_named_vital"
+        if re.fullmatch(
+            r"(?:(?:no|actually|wait|sorry|please)\s+)*(?:correct|fix|edit|change|modify|update)\s+"
+            r"(?:(?:the|that|this|last|previous|latest|pending)\s+)*(?:entry|one)",
+            candidate,
+        ):
+            return "correct_focus"
+        if re.fullmatch(
+            r"(?:(?:no|actually|wait|sorry|please)\s+)*(?:correct|fix|edit|change)\s+"
+            r"(?:(?:the|that|this|last|previous|latest)\s+)*(?:medication|medicine|drug)",
+            candidate,
+        ):
+            return "correct"
         if intent := INTENT_BY_FORM.get(candidate):
             return intent
     return None
@@ -294,6 +359,7 @@ class Encounters:
             sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
             if len(sentences) >= 2 and any(
                 parse_intent(part) in {"confirm", "confirm_last", "confirm_all", "defer", "reject",
+                                       "correct", "correct_focus", "correct_vital", "correct_procedure",
                                        "close", "close_confirm", "cancel_close", "summary", "voice_standby"}
                 for part in sentences
             ):
@@ -335,7 +401,8 @@ class Encounters:
         if MEDICATION_NAME_COMMAND.fullmatch(text) or re.match(r"^correction\b", text, re.I) or (
                 current.get("correction_target") and self.correction_answer(current, text)):
             return self.correct(current, text, source)
-        if inline := INLINE_ENTRY_CORRECTION.match(text):
+        stripped_inline = _strip_wake_and_fillers(text)
+        if inline := (INLINE_ENTRY_CORRECTION.match(text) or INLINE_ENTRY_CORRECTION.match(stripped_inline)):
             remainder = inline.group(1).strip()
             target_id = current.get("correction_target") or current.get("focus")
             if not target_id:
@@ -409,8 +476,10 @@ class Encounters:
         return self.record_entries(current, text, source, entries)
 
     def record_entries(self, current: dict, text: str, source: dict | None, entries: list[dict]) -> Reply:
+        if source and source.get("source") in AUDIO_SOURCES:
+            entries = [entry for entry in entries if not _is_clipped_noise_fragment(entry)]
         if not entries:
-            return Reply("No documentation was captured. Please repeat.")
+            return Reply("No clear clinical detail captured. Please repeat.")
         source_id = self.add_utterance(current, text, source)
         for entry in entries:
             entry.update(id=str(uuid4()), utterance_id=source_id, created_at=utc_now(), verification="pending",
@@ -754,9 +823,13 @@ class Encounters:
         if entry is None:
             return False
         if entry["kind"] == "medication":
-            return bool(re.match(r"^(?:the )?(?:dose|route|it was|that medication)|^\d", text, re.I)
-                        or (len(text.split()) <= 7 and medication_fields(text)
-                            and not re.search(r"\b(?:gave|given|received|administered|pushed)\b", text, re.I)))
+            if re.match(r"^(?:the )?(?:dose|route|it was|that medication)|^\d", text, re.I) or (
+                len(text.split()) <= 7 and medication_fields(text)
+                and not re.search(r"\b(?:gave|given|received|administered|pushed)\b", text, re.I)
+            ):
+                return True
+            parsed = extract_events(text, [])
+            return len(parsed) == 1 and parsed[0]["kind"] == "medication"
         if entry["kind"] == "vital":
             return any(item["label"] == entry["label"] for item in extract_events(text, []))
         if re.match(rf"^(?:actually|it was|it is|the time|at|(?:the )?(?:{SIDE}) (?:{SITE}))\b", text, re.I):
@@ -764,7 +837,7 @@ class Encounters:
         parsed = extract_events(text, [])
         if len(parsed) == 1 and parsed[0]["kind"] == entry["kind"]:
             return True
-        return entry["kind"] == "observation" and len(text.split()) <= 10
+        return entry["kind"] == "observation" and len(text.split()) <= 20
 
     def correct(self, current: dict, text: str, source: dict | None, *, target_id: str | None = None) -> Reply:
         candidates = usable(current["events"])
@@ -803,6 +876,7 @@ class Encounters:
             return Reply("Please name the medication to correct, or say correct the last medication entry.")
         kind = original["kind"]
         fields = {}
+        rebuilt_med_entry = None
         if kind == "vital":
             matches = [event for event in extract_events(corrected_text, []) if
                        event["kind"] == "vital" and event["label"] == original["label"]
@@ -814,9 +888,16 @@ class Encounters:
                                                           corrected_text, re.I):
                 return Reply("Please repeat the same measurement name with one value and its unit.")
         elif kind == "medication" and not correction_name:
-            fields = medication_fields(corrected_text)
-            if not fields and not clock["clinical_time"]:
-                return Reply("Say the medication name was, followed by the corrected name, or state the dose and route.")
+            rebuilt_med = [item for item in extract_events(corrected_text, []) if item["kind"] == "medication"]
+            if len(rebuilt_med) == 1 and rebuilt_med[0]["label"].casefold() != original["label"].casefold():
+                new_med = rebuilt_med[0]
+                fields = dict(new_med["fields"])
+                correction_name = new_med["label"]
+                rebuilt_med_entry = new_med
+            else:
+                fields = medication_fields(corrected_text)
+                if not fields and not clock["clinical_time"]:
+                    return Reply("Say the medication name was, followed by the corrected name, or state the dose and route.")
         elif laterality and kind in {"finding", "procedure"}:
             fields = {"laterality": laterality[1].lower(), "site": laterality[2].lower()}
         elif explicit and kind in {"finding", "procedure"} and original["fields"].get("site"):
@@ -884,7 +965,10 @@ class Encounters:
             version=original["version"] + 1, text=text, span=[0, len(text)], clause_span=[0, len(text)],
             assertion_span=[0, len(text)], entities=[], corrected_at=None,
         )
-        correction["fields"].update(fields)
+        if rebuilt_med_entry is not None:
+            correction["fields"] = dict(rebuilt_med_entry["fields"])
+        else:
+            correction["fields"].update(fields)
         if "route" in fields:
             correction["normalized_route"] = normalize_route(fields["route"])
         if fields.get("laterality") and kind == "finding" and original["label"].casefold().endswith("pain"):
@@ -899,7 +983,10 @@ class Encounters:
         correction["unresolved"].extend(field for field in original["unresolved"]
                                         if field in {"procedure identity", "medication identity", "referenced finding"}
                                         and not (correction_name and field == "medication identity"))
-        if correction_name:
+        if rebuilt_med_entry is not None:
+            correction["label"] = rebuilt_med_entry["label"]
+            correction["medication_identity"] = dict(rebuilt_med_entry["medication_identity"])
+        elif correction_name:
             # Reclassification of a verbatim note uses the original statement for dose and route.
             self.apply_medication_name(correction, correction_name, original["text"])
         correction["documentation_quality"] = "ambiguous" if correction["unresolved"] else "structured"

@@ -24,6 +24,8 @@ from app.voice import VoiceService
 
 _CLINICAL_OR_COMMAND_HINT = (
     "confirm", "skip", "cancel", "reject", "defer", "correct", "fix", "replace",
+    "change", "edit", "modify", "update", "entry", "entries", "previous", "latest",
+    "medication", "medicine", "reading", "measurement", "left", "right", "bilateral",
     "read", "close", "finish", "end", "open", "start", "new", "pause", "resume",
     "export", "report", "print", "summary", "standby", "blood", "pressure", "heart",
     "pulse", "spo2", "oxygen", "saturation", "respiratory", "temp", "temperature",
@@ -603,6 +605,12 @@ class Worker(QThread):
                 if not norm_text.strip():
                     extend_listening = False
                     return
+                norm_words = [w.strip(".,!?;:\"'()-") for w in norm_text.split() if w.strip(".,!?;:\"'()-")]
+                if not matched_wake and not _is_clinical_or_command_text(norm_text) and len(norm_words) <= 2:
+                    if not any(ch.isdigit() for ch in norm_text):
+                        # Ignore clipped 1-2 word non-clinical noise blips (e.g., "met.", "and from.")
+                        extend_listening = False
+                        return
                 utt_rms = self._active_speech_rms(utterance.pcm)
                 segs = getattr(raw_output, "segments", ()) or ()
                 avg_lp = (

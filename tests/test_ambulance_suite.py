@@ -410,6 +410,7 @@ def test_skip_compound_utterances_bargein_confirm_and_ui_buttons(tmp_path, monke
 
 
 def test_ems_phonetic_asr_normalizer_and_non_range_safety(ems):
+    from app.audio.capture import Utterance
     from app.clinical.language import normalize_ems_transcript
 
     # Real session ASR slips
@@ -546,3 +547,66 @@ def test_relay_security_headers_tls_pairing_and_rate_limit(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=2.0)
+
+
+def test_correct_entry_intents_med_swap_and_noise_fragment_rejection(tmp_path):
+    from types import SimpleNamespace
+    from app.audio.capture import Utterance
+    from app.clinical.language import normalize_ems_transcript
+    from app.encounters import parse_intent
+    from app.worker import Worker
+
+    mic = {"source": "microphone", "captured_at": "2099-01-01T00:00:00+00:00"}
+
+    # 1. ASR phonetic normalizer fixes common "correct the entry" slips
+    for raw in ("collect the entry", "connect that entry", "corrupt the entry", "correct the N3", "correct the empty"):
+        assert parse_intent(normalize_ems_transcript(raw)) == "correct_focus"
+
+    # 2. Natural spoken variants map to correction intents instead of charting verbatim text
+    for phrase in (
+        "Correct that entry.",
+        "Correct the previous entry.",
+        "No, correct the entry.",
+        "Actually, correct that entry.",
+        "Change the last entry.",
+        "Fix previous entry.",
+    ):
+        assert parse_intent(phrase) == "correct_focus"
+
+    enc = Encounters(Store(tmp_path), lambda _: [])
+    enc.start()
+
+    # 3. Clipped 1-2 word noise blips like "met." MUST NOT create bogus "met. Reported." entries
+    for blip in ("met.", "and from.", "inform.", "fun.", "the."):
+        rep = enc.handle(blip, mic)
+        assert "No clear clinical detail captured" in rep.text
+    assert enc.active()["events"] == []
+
+    # 4. Compound utterance + natural drug name replacement ("Epinephrine" -> "Atropine")
+    enc.handle("Epinephrine 1 mg pushed intravenously. Correct the entry.", mic)
+    assert enc.active()["correction_target"] is not None
+    swapped = enc.handle("Atropine 1 mg pushed intravenously.", mic)
+    assert "Correction captured." in swapped.text
+    assert enc.active()["events"][-1]["label"].casefold() == "atropine"
+    assert enc.active()["events"][-1]["fields"]["dose"] == "1"
+
+    # 5. Inline correction prefixed with wake word
+    enc.handle("Hey SecVerse, correct the entry, Dolo 650 mg orally.", mic)
+    latest = enc.active()["events"][-1]
+    assert latest["kind"] == "medication"
+    assert "dolo" in latest["text"].casefold()
+    assert latest["fields"]["dose"] == "650"
+
+    # 6. Worker live microphone bystander filter suppresses bare "met." noise blip
+    w = Worker(Settings(tmp_path, tmp_path, bystander_filter=True), listen=True)
+    routed = []
+    w.service = SimpleNamespace(
+        whisper=SimpleNamespace(
+            transcribe=lambda _pcm: SimpleNamespace(text="met.", segments=({"avg_logprob": -0.2},))
+        ),
+        route=lambda *a, **k: routed.append((a, k)) or (None, {"text": "met."}),
+        encounters=enc,
+    )
+    utt = Utterance(np.full(RATE // 2, 500, dtype=np.int16), "2099-01-01T00:00:01+00:00", 1.0, False)
+    w.process(utt, "microphone")
+    assert routed == []
