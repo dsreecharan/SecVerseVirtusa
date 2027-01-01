@@ -118,6 +118,30 @@ class RelayStore:
                 detail TEXT NOT NULL,
                 at TEXT NOT NULL
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dispatch_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                updated TEXT NOT NULL,
+                payload BLOB NOT NULL
+            )""")
+
+    def save_dispatch_state(self, data: dict) -> None:
+        contents = json_bytes(data)
+        nonce = os.urandom(12)
+        blob = nonce + self.cipher.encrypt(nonce, contents, b"secverse/relay/dispatch/v1")
+        with self.transaction() as db:
+            db.execute(
+                """INSERT INTO dispatch_state (id, updated, payload) VALUES (1, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET updated=excluded.updated, payload=excluded.payload""",
+                (utc_now(), blob),
+            )
+
+    def load_dispatch_state(self) -> dict | None:
+        with self.transaction(write=False) as db:
+            row = db.execute("SELECT payload FROM dispatch_state WHERE id=1").fetchone()
+        if not row:
+            return None
+        blob = row["payload"]
+        return json.loads(self.cipher.decrypt(blob[:12], blob[12:], b"secverse/relay/dispatch/v1"))
 
     def record_login(self, role: str, actor: str, portal: str, status: str, client_ip: str, detail: str = "") -> None:
         with self.transaction() as db:
@@ -377,7 +401,8 @@ class RelayServer(ThreadingHTTPServer):
     def __init__(self, port: int, store: RelayStore, sender_token: str, hospital_tokens: dict[str, str],
                  allowed_host: str | None = None, *, desktop_data: Path | None = None,
                  live_network: bool = False, tls_cert: Path | None = None, tls_key: Path | None = None,
-                 bind_host: str = "127.0.0.1", ambulance_tokens: dict[str, str] | None = None):
+                 bind_host: str = "127.0.0.1", ambulance_tokens: dict[str, str] | None = None,
+                 production: bool = False):
         amb_tokens = dict(ambulance_tokens or {})
         tokens = [sender_token, *hospital_tokens.values(), *amb_tokens.values()]
         if hospital_tokens.keys() != FACILITIES.keys() or len(set(tokens)) != len(tokens) or any(
@@ -394,8 +419,15 @@ class RelayServer(ThreadingHTTPServer):
         self._auth_lock = Lock()
         self._auth_failures: dict[str, list[float]] = {}
         self.tls_enabled = False
-        self.dispatch = DispatchCenter.demo()
         self.map_style = "street"
+        saved_dispatch = store.load_dispatch_state()
+        if saved_dispatch:
+            saved_style = saved_dispatch.get("map_style")
+            if isinstance(saved_style, str) and saved_style in TILE_STYLES:
+                self.map_style = saved_style
+            self.dispatch = DispatchCenter.from_dict(saved_dispatch)
+        else:
+            self.dispatch = DispatchCenter.production() if production else DispatchCenter.demo()
         self._last_step = monotonic()
         tile_dir = (desktop_data / "map_tiles") if desktop_data else (store.path.parent / "map_tiles")
         self.tile_cache = TileCache(tile_dir)
@@ -446,9 +478,16 @@ class RelayServer(ThreadingHTTPServer):
         with self._auth_lock:
             self._auth_failures.pop(client_ip, None)
 
+    def _save_dispatch_locked(self) -> None:
+        state = self.dispatch.to_dict()
+        state["map_style"] = self.map_style
+        self.store.save_dispatch_state(state)
+
     def _serialize_dispatch(self) -> dict:
         return {
             "running": self.dispatch.running,
+            "auto_simulate": self.dispatch.auto_simulate,
+            "production_mode": self.dispatch.production_mode,
             "map_style": self.map_style,
             "center": [self.dispatch.center_lat, self.dispatch.center_lon],
             "tile_styles": {k: v[0] for k, v in TILE_STYLES.items()},
@@ -458,6 +497,9 @@ class RelayServer(ThreadingHTTPServer):
                     "location": c.location, "lat": c.lat, "lon": c.lon,
                     "received_at": c.received_at, "status": c.status,
                     "assigned_unit_id": c.assigned_unit_id, "hospital_id": c.hospital_id,
+                    "caller_phone": c.caller_phone, "location_source": c.location_source,
+                    "triage_notes": c.triage_notes, "acknowledged": c.acknowledged,
+                    "milestones": c.milestones, "notes": c.notes,
                 }
                 for c in self.dispatch.calls
             ],
@@ -625,6 +667,53 @@ class RelayServer(ThreadingHTTPServer):
                 })
         return incoming
 
+    def hospital_inbox_payload(self, facility: str) -> dict:
+        payload = self.store.inbox(facility)
+        payload["incoming_units"] = self.hospital_incoming_units(facility)
+        payload["map_data"] = self.hospital_map_state(facility)
+        payload["logins"] = self.store.recent_logins(30, actor=facility)
+        return payload
+
+    def handle_hospital_capacity(self, facility: str, data: dict) -> dict:
+        hospital_id = str(data.get("hospital_id") or "").strip()
+        status = str(data.get("status") or "").strip()
+        if status and status not in {"Open", "Busy", "Divert"}:
+            raise RelayError(400, "Hospital status must be Open, Busy, or Divert.")
+        try:
+            ed_beds = int(data["ed_beds_free"]) if data.get("ed_beds_free") is not None else None
+            icu_beds = int(data["icu_beds_free"]) if data.get("icu_beds_free") is not None else None
+        except (ValueError, TypeError):
+            raise RelayError(400, "Bed counts must be integers.") from None
+        with self.dispatch_lock:
+            hospital = self.dispatch.find_hospital(hospital_id) if hospital_id else next(
+                (h for h in self.dispatch.hospitals if h.exchange_facility == facility), None
+            )
+            if not hospital:
+                raise RelayError(404, "Hospital not found.")
+            if hospital.exchange_facility != facility:
+                raise RelayError(403, "Forbidden: hospital capacity belongs to another facility.")
+            self.dispatch.update_hospital_capacity(
+                hospital.hospital_id, status=status or None, ed_beds_free=ed_beds, icu_beds_free=icu_beds,
+            )
+            self._save_dispatch_locked()
+        return self.hospital_inbox_payload(facility)
+
+    def handle_hospital_note(self, facility: str, data: dict) -> dict:
+        call_id = str(data.get("call_id") or "").strip()
+        note = str(data.get("text") or "").strip()
+        if not call_id or not note:
+            raise RelayError(400, "Select an incoming call and enter ED note text.")
+        with self.dispatch_lock:
+            call = self.dispatch.find_call(call_id)
+            hosp = self.dispatch.find_hospital(call.hospital_id) if call else None
+            if not call or not hosp:
+                raise RelayError(404, "Incoming incident not found.")
+            if hosp.exchange_facility != facility:
+                raise RelayError(403, "Forbidden: incident is routed to another facility.")
+            self.dispatch.add_call_note(call_id, f"ED:{hosp.name.split()[0]}", note)
+            self._save_dispatch_locked()
+        return self.hospital_inbox_payload(facility)
+
     def _populate_routes_locked(self) -> None:
         if not self.live_network:
             return
@@ -646,14 +735,48 @@ class RelayServer(ThreadingHTTPServer):
                 raise RelayError(400, "Unsupported map layer style.")
             with self.dispatch_lock:
                 self.map_style = style
+                self._save_dispatch_locked()
             return self.operator_state()
-        if action in {"toggle_cad", "new_call", "dispatch_nearest", "assign_hospital",
-                      "clear_call", "search", "refresh_hospitals"}:
+        if action in {"toggle_cad", "toggle_simulation", "new_call", "create_call", "dispatch_nearest",
+                      "assign_hospital", "clear_call", "add_note", "search", "refresh_hospitals"}:
             with self.dispatch_lock:
                 if action == "toggle_cad":
                     self.dispatch.running = not self.dispatch.running
+                elif action == "toggle_simulation":
+                    self.dispatch.auto_simulate = not self.dispatch.auto_simulate
                 elif action == "new_call":
                     self.dispatch.add_incoming_call()
+                elif action == "create_call":
+                    complaint = str(data.get("complaint") or "").strip()
+                    location = str(data.get("location") or "").strip()
+                    if not complaint or not location:
+                        raise RelayError(400, "Enter both chief complaint and incident location.")
+                    raw_lat, raw_lon = data.get("lat"), data.get("lon")
+                    try:
+                        lat = float(raw_lat) if raw_lat not in {None, ""} else None
+                        lon = float(raw_lon) if raw_lon not in {None, ""} else None
+                    except (ValueError, TypeError):
+                        raise RelayError(400, "Latitude and longitude must be valid numbers.") from None
+                    if (lat is not None and not -90.0 <= lat <= 90.0) or (lon is not None and not -180.0 <= lon <= 180.0):
+                        raise RelayError(400, "Coordinates out of valid WGS-84 range.")
+                    loc_src = "AML / Pin Drop" if (lat is not None and lon is not None) else "112 Intake"
+                    if (lat is None or lon is None) and self.live_network:
+                        if found := nominatim_search(location):
+                            lat, lon, _ = found
+                            loc_src = "Geocoded Address"
+                    call = self.dispatch.create_call(
+                        priority=str(data.get("priority") or "P2 Urgent"),
+                        complaint=complaint,
+                        location=location,
+                        lat=lat,
+                        lon=lon,
+                        caller_phone=str(data.get("caller_phone") or ""),
+                        triage_notes=str(data.get("triage_notes") or ""),
+                        location_source=loc_src,
+                    )
+                    if data.get("auto_dispatch"):
+                        self.dispatch.dispatch_nearest(call.call_id)
+                        self._populate_routes_locked()
                 elif action == "dispatch_nearest":
                     call_id = str(data.get("call_id") or "")
                     unit_id = str(data.get("unit_id") or "").strip() or None
@@ -670,6 +793,11 @@ class RelayServer(ThreadingHTTPServer):
                     call_id = str(data.get("call_id") or "")
                     if not self.dispatch.clear_call(call_id):
                         raise RelayError(404, "Call not found.")
+                elif action == "add_note":
+                    call_id = str(data.get("call_id") or "")
+                    note = str(data.get("text") or "").strip()
+                    if not note or not self.dispatch.add_call_note(call_id, "Operator", note):
+                        raise RelayError(400, "Select a call and enter a CAD note.")
                 elif action == "search":
                     query = str(data.get("query") or "").strip()
                     if not query:
@@ -688,6 +816,7 @@ class RelayServer(ThreadingHTTPServer):
                     if hospitals := overpass_nearby_hospitals(self.dispatch.center_lat, self.dispatch.center_lon):
                         self.dispatch.set_hospitals_from_osm(hospitals)
                         self._populate_routes_locked()
+                self._save_dispatch_locked()
             return self.operator_state()
 
         if action == "seed_encounter":
@@ -748,7 +877,8 @@ class RelayServer(ThreadingHTTPServer):
 
     def handle_ambulance_action(self, unit_id: str, data: dict) -> dict:
         action = str(data.get("action") or "")
-        if action in {"arrived_scene", "begin_transport", "arrived_hospital", "set_hospital", "update_location"}:
+        if action in {"acknowledge", "arrived_scene", "begin_transport", "arrived_hospital",
+                      "set_hospital", "update_location"}:
             with self.dispatch_lock:
                 ok = self.dispatch.ambulance_action(
                     unit_id,
@@ -763,6 +893,17 @@ class RelayServer(ThreadingHTTPServer):
                     raise RelayError(409, "Action unavailable for current unit or call state.")
                 if action in {"begin_transport", "set_hospital", "update_location"}:
                     self._populate_routes_locked()
+                self._save_dispatch_locked()
+            return self.ambulance_state(unit_id)
+
+        if action == "add_note":
+            note = str(data.get("text") or "").strip()
+            with self.dispatch_lock:
+                unit_obj = self.dispatch.find_unit(unit_id)
+                call_id = unit_obj.assigned_call_id if unit_obj else None
+                if not note or not call_id or not self.dispatch.add_call_note(call_id, unit_id, note):
+                    raise RelayError(400, "Active assigned call and note text required.")
+                self._save_dispatch_locked()
             return self.ambulance_state(unit_id)
 
         if action in {"queue_transfer", "auto_deliver", "approve_consent"}:
@@ -873,6 +1014,18 @@ class RelayHandler(BaseHTTPRequestHandler):
             raise RelayError(400, "Invalid request target.")
         parsed = urlsplit(self.path, allow_fragments=False)
         path = parsed.path
+        if self.command == "GET" and path == "/healthz":
+            with self.server.dispatch_lock:
+                units = len(self.server.dispatch.ambulances)
+                active = sum(c.status != "Cleared" for c in self.server.dispatch.calls)
+                prod = self.server.dispatch.production_mode
+            return "application/json", json_bytes({
+                "status": "ok",
+                "tls": self.server.tls_enabled,
+                "production": prod,
+                "units": units,
+                "active_calls": active,
+            }), None
         if self.command == "GET" and path in {"/", "/operator", "/hospital", "/ambulance", "/inbox.js", "/inbox.css"}:
             name, kind = {
                 "/": ("hospital_inbox.html", "text/html; charset=utf-8"),
@@ -950,6 +1103,10 @@ class RelayHandler(BaseHTTPRequestHandler):
                 return "application/json", json_bytes(store.upsert_live_clinical(unit_id, self.payload())), None
             if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
                 return self._serve_tile(parts)
+            if self.command == "POST" and parts == ["api", "inbox", "capacity"]:
+                return "application/json", json_bytes(self.server.handle_hospital_capacity(role, self.payload())), None
+            if self.command == "POST" and parts == ["api", "inbox", "note"]:
+                return "application/json", json_bytes(self.server.handle_hospital_note(role, self.payload())), None
             raise RelayError(404, "Route unavailable.")
 
         if parts[:2] == ["api", "operator"]:
@@ -961,19 +1118,23 @@ class RelayHandler(BaseHTTPRequestHandler):
                 return "application/json", json_bytes(self.server.handle_operator_action(self.payload())), None
             if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
                 return self._serve_tile(parts)
+            if self.command == "POST" and parts == ["api", "inbox", "capacity"]:
+                return "application/json", json_bytes(self.server.handle_hospital_capacity(role, self.payload())), None
+            if self.command == "POST" and parts == ["api", "inbox", "note"]:
+                return "application/json", json_bytes(self.server.handle_hospital_note(role, self.payload())), None
             raise RelayError(404, "Route unavailable.")
 
         if parts[:2] == ["api", "inbox"]:
             if role not in FACILITIES:
                 raise RelayError(403, "Forbidden: hospital staff role required.")
             if self.command == "GET" and parts == ["api", "inbox"]:
-                payload = store.inbox(role)
-                payload["incoming_units"] = self.server.hospital_incoming_units(role)
-                payload["map_data"] = self.server.hospital_map_state(role)
-                payload["logins"] = store.recent_logins(30, actor=role)
-                return "application/json", json_bytes(payload), None
+                return "application/json", json_bytes(self.server.hospital_inbox_payload(role)), None
             if self.command == "GET" and len(parts) == 6 and parts[2] == "tile" and parts[5].endswith(".png"):
                 return self._serve_tile(parts)
+            if self.command == "POST" and parts == ["api", "inbox", "capacity"]:
+                return "application/json", json_bytes(self.server.handle_hospital_capacity(role, self.payload())), None
+            if self.command == "POST" and parts == ["api", "inbox", "note"]:
+                return "application/json", json_bytes(self.server.handle_hospital_note(role, self.payload())), None
 
         if len(parts) not in {3, 4} or parts[0] != "api" or not re.fullmatch(r"[a-f0-9-]{36}", parts[2]):
             raise RelayError(404, "Route unavailable.")
@@ -1031,6 +1192,8 @@ def main() -> None:
     parser.add_argument("--database", type=Path, default=Path("data/handover-relay/relay.sqlite3"))
     parser.add_argument("--desktop-data", type=Path, default=None)
     parser.add_argument("--live-network", action="store_true", help="Enable live OSRM driving routes and OSM map tiles")
+    parser.add_argument("--production", action="store_true", default=os.environ.get("SECVERSE_PRODUCTION") == "1",
+                        help="Start clean production CAD (no synthetic sample calls or auto-simulation)")
     parser.add_argument("--tls-cert", type=Path, default=None)
     parser.add_argument("--tls-key", type=Path, default=None)
     args = parser.parse_args()
@@ -1053,7 +1216,7 @@ def main() -> None:
         with RelayServer(args.port, RelayStore(args.database, key), sender, hospitals,
                          args.public_host, desktop_data=args.desktop_data, live_network=args.live_network,
                          tls_cert=args.tls_cert, tls_key=args.tls_key, bind_host=args.bind,
-                         ambulance_tokens=amb_tokens) as server:
+                         ambulance_tokens=amb_tokens, production=args.production) as server:
             scheme = "https" if server.tls_enabled else "http"
             print(f"SecVerse Cloud Relay listening on {scheme}://{args.bind}:{server.server_port}", flush=True)
             server.serve_forever()

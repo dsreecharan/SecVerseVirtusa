@@ -528,3 +528,152 @@ def test_separate_web_portals_login_log_and_unified_realtime_map(tmp_path, monke
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_production_mode_911_intake_capacity_persistence_and_healthz(tmp_path):
+    from threading import Thread
+    import requests
+    from app.transfer_relay import RelayServer, RelayStore
+    from scripts.handover_demo import credentials
+
+    root = tmp_path / "relay_prod"
+    root.mkdir()
+    desktop = tmp_path / "desktop_prod"
+    desktop.mkdir()
+    auth = credentials(root)
+    db_path = root / "relay.sqlite3"
+    key = bytes.fromhex(auth["key"])
+
+    # Phase 1: Start relay in production=True (no synthetic sample calls or auto-simulation)
+    store1 = RelayStore(db_path, key)
+    with RelayServer(
+        0, store1, auth["sender"], auth["hospitals"],
+        ambulance_tokens=auth["ambulances"], desktop_data=desktop, live_network=False, production=True,
+    ) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            op_h = {"Authorization": f"Bearer {auth['sender']}"}
+            fhir_h = {"Authorization": f"Bearer {auth['hospitals']['demo-fhir']}"}
+            pdf_h = {"Authorization": f"Bearer {auth['hospitals']['demo-pdf']}"}
+
+            with requests.Session() as s:
+                s.trust_env = False
+                # Unauthenticated readiness probe works for cloud/LB checks without leaking tokens
+                hz = s.get(f"{url}/healthz", timeout=5)
+                assert hz.status_code == 200
+                hz_data = hz.json()
+                assert hz_data["status"] == "ok"
+                assert hz_data["production"] is True
+                assert hz_data["active_calls"] == 0
+
+                # Custom 112 intake with caller callback (ANI), location pin, triage notes, auto-dispatch
+                created = s.post(
+                    f"{url}/api/operator/dispatch",
+                    json={
+                        "action": "create_call",
+                        "caller_phone": "+919849012345",
+                        "priority": "P1 Critical",
+                        "complaint": "STEMI chest pain",
+                        "location": "Jubilee Hills Road 36",
+                        "lat": 17.431,
+                        "lon": 78.409,
+                        "triage_notes": "Diaphoretic, conscious",
+                        "auto_dispatch": True,
+                    },
+                    headers=op_h,
+                    timeout=5,
+                )
+                assert created.status_code == 200
+                state = created.json()["dispatch"]
+                assert state["production_mode"] is True
+                assert state["auto_simulate"] is False
+                assert len(state["calls"]) == 1
+                call = state["calls"][0]
+                assert call["caller_phone"] == "+919849012345"
+                assert call["status"] == "Dispatched"
+                unit_id = call["assigned_unit_id"]
+                assert unit_id is not None
+                amb_h = {"Authorization": f"Bearer {auth['ambulances'][unit_id]}"}
+
+                # Crew acknowledges dispatch & posts a radio note
+                ack_state = s.post(
+                    f"{url}/api/ambulance/action",
+                    json={"action": "acknowledge"},
+                    headers=amb_h,
+                    timeout=5,
+                ).json()
+                assert ack_state["active_call"]["acknowledged"] is True
+                assert any(m["state"] == "Crew Acknowledged" for m in ack_state["active_call"]["milestones"])
+
+                s.post(
+                    f"{url}/api/ambulance/action",
+                    json={"action": "add_note", "text": "Aspirin 300mg given en route"},
+                    headers=amb_h,
+                    timeout=5,
+                )
+
+                # Hospital updates ED capacity & enforces BOLA isolation across facilities
+                assert s.post(
+                    f"{url}/api/inbox/capacity",
+                    json={"hospital_id": "HOSP-03", "status": "Divert", "ed_beds_free": 0, "icu_beds_free": 0},
+                    headers=fhir_h,
+                    timeout=5,
+                ).status_code == 403
+
+                cap_ok = s.post(
+                    f"{url}/api/inbox/capacity",
+                    json={"hospital_id": "HOSP-01", "status": "Busy", "ed_beds_free": 2, "icu_beds_free": 1},
+                    headers=fhir_h,
+                    timeout=5,
+                )
+                assert cap_ok.status_code == 200
+                h1 = next(h for h in cap_ok.json()["map_data"]["hospitals"] if h["hospital_id"] == "HOSP-01")
+                assert h1["status"] == "Busy" and h1["ed_beds_free"] == 2 and h1["icu_beds_free"] == 1
+
+                # Cross-facility note injection is blocked (BOLA), target facility note succeeds
+                if call["hospital_id"]:
+                    hosp_obj = next(h for h in state["hospitals"] if h["hospital_id"] == call["hospital_id"])
+                    owner_h = fhir_h if hosp_obj["exchange_facility"] == "demo-fhir" else pdf_h
+                    other_h = pdf_h if hosp_obj["exchange_facility"] == "demo-fhir" else fhir_h
+                    assert s.post(
+                        f"{url}/api/inbox/note",
+                        json={"call_id": call["call_id"], "text": "Unauthorized ED message"},
+                        headers=other_h,
+                        timeout=5,
+                    ).status_code == 403
+                    assert s.post(
+                        f"{url}/api/inbox/note",
+                        json={"call_id": call["call_id"], "text": "Cath lab activated bay 2"},
+                        headers=owner_h,
+                        timeout=5,
+                    ).status_code == 200
+        finally:
+            server.shutdown()
+            thread.join()
+
+    # Phase 2: Restart a brand-new RelayServer instance against the same encrypted SQLite DB
+    store2 = RelayStore(db_path, key)
+    with RelayServer(
+        0, store2, auth["sender"], auth["hospitals"],
+        ambulance_tokens=auth["ambulances"], desktop_data=desktop, live_network=False, production=True,
+    ) as server2:
+        thread2 = Thread(target=server2.serve_forever, daemon=True)
+        thread2.start()
+        try:
+            url2 = f"http://127.0.0.1:{server2.server_port}"
+            op_h = {"Authorization": f"Bearer {auth['sender']}"}
+            with requests.Session() as s:
+                s.trust_env = False
+                restored = s.get(f"{url2}/api/operator/state", headers=op_h, timeout=5).json()["dispatch"]
+                assert len(restored["calls"]) == 1
+                rcall = restored["calls"][0]
+                assert rcall["caller_phone"] == "+919849012345"
+                assert rcall["acknowledged"] is True
+                assert any("Cath lab activated" in n["text"] for n in rcall["notes"])
+                rh1 = next(h for h in restored["hospitals"] if h["hospital_id"] == "HOSP-01")
+                assert rh1["status"] == "Busy" and rh1["ed_beds_free"] == 2
+        finally:
+            server2.shutdown()
+            thread2.join()

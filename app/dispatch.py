@@ -98,6 +98,29 @@ class EmergencyCall:
     assigned_unit_id: str | None = None
     hospital_id: str | None = None
     cleared_ticks: int = 0
+    caller_phone: str = ""
+    location_source: str = "CAD Dispatch"
+    triage_notes: str = ""
+    acknowledged: bool = False
+    milestones: list[dict] = field(default_factory=list)
+    notes: list[dict] = field(default_factory=list)
+
+    def add_milestone(self, state: str, actor: str, detail: str = "") -> None:
+        self.milestones.append({
+            "state": state,
+            "actor": actor,
+            "detail": detail,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        })
+
+    def add_note(self, author: str, text: str) -> None:
+        cleaned = str(text or "").strip()[:280]
+        if cleaned:
+            self.notes.append({
+                "author": str(author)[:48],
+                "text": cleaned,
+                "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            })
 
 
 @dataclass
@@ -108,11 +131,29 @@ class DispatchCenter:
     ambulances: list[Ambulance] = field(default_factory=list)
     hospitals: list[Hospital] = field(default_factory=list)
     running: bool = True
+    auto_simulate: bool = True
+    production_mode: bool = False
     tick_count: int = 0
     center_lat: float = DEFAULT_CENTER[0]
     center_lon: float = DEFAULT_CENTER[1]
     _next_call_num: int = 412
     _sample_index: int = 0
+
+    @classmethod
+    def production(cls) -> DispatchCenter:
+        """Create a clean production CAD workspace without synthetic incidents or auto-advance."""
+        center = cls.demo()
+        center.calls = []
+        center.auto_simulate = False
+        center.production_mode = True
+        for unit in center.ambulances:
+            unit.status = "Available"
+            unit.speed_kmh = 0.0
+            unit.assigned_call_id = None
+            unit.target_hospital_id = None
+            unit.route_points = []
+            unit.hospital_route_points = []
+        return center
 
     @classmethod
     def demo(cls) -> DispatchCenter:
@@ -198,6 +239,40 @@ class DispatchCenter:
             ),
         )
 
+    def create_call(
+        self,
+        *,
+        priority: str,
+        complaint: str,
+        location: str,
+        lat: float | None = None,
+        lon: float | None = None,
+        caller_phone: str = "",
+        triage_notes: str = "",
+        location_source: str = "112 Intake",
+    ) -> EmergencyCall:
+        """Create a real 112 incident with caller callback, triage notes, and milestone log."""
+        valid_priority = priority if priority in {"P1 Critical", "P2 Urgent", "P3 Routine"} else "P2 Urgent"
+        call = EmergencyCall(
+            call_id=f"CALL-{self._next_call_num}",
+            priority=valid_priority,
+            complaint=str(complaint or "Emergency medical dispatch").strip()[:140],
+            location=str(location or "Sector pin").strip()[:140],
+            lat=round(float(lat if lat is not None else self.center_lat), 5),
+            lon=round(float(lon if lon is not None else self.center_lon), 5),
+            received_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            status="Queued",
+            caller_phone=str(caller_phone or "").strip()[:32],
+            location_source=str(location_source or "112 Intake")[:40],
+            triage_notes=str(triage_notes or "").strip()[:280],
+        )
+        call.add_milestone("Queued", "operator", f"Intake via {call.location_source}")
+        if call.triage_notes:
+            call.add_note("Triage", call.triage_notes)
+        self._next_call_num += 1
+        self.calls.insert(0, call)
+        return call
+
     def add_incoming_call(self) -> EmergencyCall:
         """Create and enqueue a new simulated 112 emergency call near the current sector center."""
         priority, complaint, location, base_lat, base_lon = SAMPLE_INCIDENTS[
@@ -207,19 +282,14 @@ class DispatchCenter:
         dlon = base_lon - DEFAULT_CENTER[1]
         offset = ((self._sample_index % 5) - 2) * 0.0022
         self._sample_index += 1
-        call = EmergencyCall(
-            call_id=f"CALL-{self._next_call_num}",
+        return self.create_call(
             priority=priority,
             complaint=complaint,
             location=location if (abs(self.center_lat - DEFAULT_CENTER[0]) < 0.1) else "Local Sector Incident",
-            lat=round(self.center_lat + dlat + offset, 5),
-            lon=round(self.center_lon + dlon - offset, 5),
-            received_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            status="Queued",
+            lat=self.center_lat + dlat + offset,
+            lon=self.center_lon + dlon - offset,
+            location_source="AML / Cell Sector",
         )
-        self._next_call_num += 1
-        self.calls.insert(0, call)
-        return call
 
     def set_hospitals_from_osm(self, rows: list[dict]) -> int:
         """Replace sector hospitals with live OpenStreetMap Overpass results."""
@@ -327,6 +397,8 @@ class DispatchCenter:
         call.assigned_unit_id = unit.unit_id
         call.hospital_id = hospital.hospital_id
         call.status = "Dispatched"
+        call.acknowledged = False
+        call.add_milestone("Dispatched", unit.unit_id, f"Assigned to {hospital.name}")
         return unit, hospital
 
     def ambulance_action(
@@ -363,6 +435,11 @@ class DispatchCenter:
         call = self.find_call(unit.assigned_call_id)
         if not call:
             return False
+        if action == "acknowledge":
+            if not call.acknowledged:
+                call.acknowledged = True
+                call.add_milestone("Crew Acknowledged", unit_id, "MDT dispatch confirmed")
+            return True
         if action == "arrived_scene":
             if unit.status not in {"En Route", "On Scene"}:
                 return False
@@ -374,6 +451,8 @@ class DispatchCenter:
             unit.route_distance_km = 0.0
             unit.route_eta_min = 0
             call.status = "On Scene"
+            call.acknowledged = True
+            call.add_milestone("On Scene", unit_id, call.location)
             return True
         if action == "begin_transport":
             if unit.status not in {"En Route", "On Scene", "Transporting"}:
@@ -393,12 +472,14 @@ class DispatchCenter:
             unit.route_distance_km = None
             unit.route_eta_min = None
             call.status = "Transporting"
+            call.add_milestone("Transporting", unit_id, hospital.name)
             return True
         if action == "arrived_hospital":
             if unit.status not in {"On Scene", "Transporting", "En Route"}:
                 return False
             if hospital := self.find_hospital(unit.target_hospital_id):
                 unit.lat, unit.lon = hospital.lat, hospital.lon
+                call.add_milestone("At Hospital", unit_id, hospital.name)
             return self.clear_call(call.call_id)
         if action == "set_hospital":
             if not hospital_id:
@@ -507,6 +588,7 @@ class DispatchCenter:
         if not call or not hospital or hospital.status == "Divert":
             return False
         call.hospital_id = hospital.hospital_id
+        call.add_milestone("Hospital Routed", call.assigned_unit_id or "operator", hospital.name)
         if unit := self.find_unit(call.assigned_unit_id):
             unit.target_hospital_id = hospital.hospital_id
             unit.hospital_route_points = []
@@ -521,9 +603,10 @@ class DispatchCenter:
         if not call:
             return False
         call.status = "Cleared"
+        call.add_milestone("Cleared", call.assigned_unit_id or "operator", "Call closed")
         if unit := self.find_unit(call.assigned_unit_id):
             unit.status = "Available"
-            unit.speed_kmh = 24.0
+            unit.speed_kmh = 24.0 if self.auto_simulate else 0.0
             unit.assigned_call_id = None
             unit.target_hospital_id = None
             unit.scene_ticks = 0
@@ -532,6 +615,32 @@ class DispatchCenter:
             unit.route_distance_km = None
             unit.route_eta_min = None
         return True
+
+    def add_call_note(self, call_id: str, author: str, text: str) -> bool:
+        call = self.find_call(call_id)
+        if not call:
+            return False
+        call.add_note(author, text)
+        return True
+
+    def update_hospital_capacity(
+        self,
+        hospital_id: str,
+        *,
+        status: str | None = None,
+        ed_beds_free: int | None = None,
+        icu_beds_free: int | None = None,
+    ) -> Hospital | None:
+        hospital = self.find_hospital(hospital_id)
+        if not hospital:
+            return None
+        if status in {"Open", "Busy", "Divert"}:
+            hospital.status = status
+        if ed_beds_free is not None:
+            hospital.ed_beds_free = max(0, min(999, int(ed_beds_free)))
+        if icu_beds_free is not None:
+            hospital.icu_beds_free = max(0, min(999, int(icu_beds_free)))
+        return hospital
 
     def unit_eta_minutes(self, unit: Ambulance) -> int | None:
         if unit.status in {"En Route", "Transporting"} and unit.route_eta_min is not None:
@@ -543,8 +652,8 @@ class DispatchCenter:
         return None
 
     def step(self, dt_seconds: float = 1.0) -> None:
-        """Advance live ambulance positions, call lifecycle, and periodic simulated calls."""
-        if not self.running:
+        """Advance live ambulance positions and, when in simulation mode, synthetic incidents."""
+        if not self.running or not self.auto_simulate:
             return
         self.tick_count += 1
         for unit in self.ambulances:
@@ -556,6 +665,81 @@ class DispatchCenter:
                 call.cleared_ticks += 1
         if len(self.calls) > 8:
             self.calls = [c for c in self.calls if c.status != "Cleared" or c.cleared_ticks < 8][:8]
+
+    def to_dict(self) -> dict:
+        """Serialize CAD state for durable SQLite persistence across relay restarts."""
+        return {
+            "running": self.running,
+            "auto_simulate": self.auto_simulate,
+            "production_mode": self.production_mode,
+            "tick_count": self.tick_count,
+            "center_lat": self.center_lat,
+            "center_lon": self.center_lon,
+            "next_call_num": self._next_call_num,
+            "sample_index": self._sample_index,
+            "hospitals": [
+                {
+                    "hospital_id": h.hospital_id, "name": h.name, "capability": h.capability,
+                    "lat": h.lat, "lon": h.lon, "ed_beds_free": h.ed_beds_free,
+                    "icu_beds_free": h.icu_beds_free, "status": h.status, "source": h.source,
+                    "exchange_facility": h.exchange_facility,
+                }
+                for h in self.hospitals
+            ],
+            "ambulances": [
+                {
+                    "unit_id": u.unit_id, "tier": u.tier, "crew": u.crew,
+                    "lat": u.lat, "lon": u.lon, "home_lat": u.home_lat, "home_lon": u.home_lon,
+                    "status": u.status, "speed_kmh": u.speed_kmh, "heading_deg": u.heading_deg,
+                    "assigned_call_id": u.assigned_call_id, "target_hospital_id": u.target_hospital_id,
+                    "scene_ticks": u.scene_ticks, "patrol_phase": u.patrol_phase,
+                    "route_points": u.route_points, "hospital_route_points": u.hospital_route_points,
+                    "route_distance_km": u.route_distance_km, "route_eta_min": u.route_eta_min,
+                }
+                for u in self.ambulances
+            ],
+            "calls": [
+                {
+                    "call_id": c.call_id, "priority": c.priority, "complaint": c.complaint,
+                    "location": c.location, "lat": c.lat, "lon": c.lon,
+                    "received_at": c.received_at, "status": c.status,
+                    "assigned_unit_id": c.assigned_unit_id, "hospital_id": c.hospital_id,
+                    "cleared_ticks": c.cleared_ticks, "caller_phone": c.caller_phone,
+                    "location_source": c.location_source, "triage_notes": c.triage_notes,
+                    "acknowledged": c.acknowledged, "milestones": c.milestones, "notes": c.notes,
+                }
+                for c in self.calls
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> DispatchCenter:
+        """Restore a persisted CAD workspace from SQLite JSON."""
+        hospitals = [Hospital(**row) for row in data.get("hospitals", [])]
+        ambulances = [
+            Ambulance(
+                **{
+                    **row,
+                    "route_points": [tuple(pt) for pt in row.get("route_points", [])],
+                    "hospital_route_points": [tuple(pt) for pt in row.get("hospital_route_points", [])],
+                }
+            )
+            for row in data.get("ambulances", [])
+        ]
+        calls = [EmergencyCall(**row) for row in data.get("calls", [])]
+        return cls(
+            calls=calls,
+            ambulances=ambulances,
+            hospitals=hospitals,
+            running=bool(data.get("running", True)),
+            auto_simulate=bool(data.get("auto_simulate", True)),
+            production_mode=bool(data.get("production_mode", False)),
+            tick_count=int(data.get("tick_count", 0)),
+            center_lat=float(data.get("center_lat", DEFAULT_CENTER[0])),
+            center_lon=float(data.get("center_lon", DEFAULT_CENTER[1])),
+            _next_call_num=int(data.get("next_call_num", 412)),
+            _sample_index=int(data.get("sample_index", 0)),
+        )
 
     def _advance_unit(self, unit: Ambulance, dt_seconds: float) -> None:
         if unit.status == "Available":

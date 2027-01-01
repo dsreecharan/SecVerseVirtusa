@@ -28,6 +28,10 @@ const operatorDash = document.querySelector("#operator-dashboard");
 const opSearch = document.querySelector("#op-search");
 const opMapStyle = document.querySelector("#op-map-style");
 const opToggleCad = document.querySelector("#op-toggle-cad");
+const opToggleSim = document.querySelector("#op-toggle-sim");
+const opSoundToggle = document.querySelector("#op-sound-toggle");
+const opIntakeToggle = document.querySelector("#op-intake-toggle");
+const opIntakeCard = document.querySelector("#op-intake-card");
 const opCallDetail = document.querySelector("#op-call-detail");
 const opUnitSelect = document.querySelector("#op-unit-select");
 const opEncounterSelect = document.querySelector("#op-encounter");
@@ -88,6 +92,9 @@ let lastAmbCallId = null;
 let ambSirenMuted = false;
 let selectedCallId = null;
 let selectedHospitalId = null;
+let opSoundEnabled = false;
+let seenOpP1Calls = new Set();
+let hospCapHydratedFor = "";
 let mapStyle = "street";
 let mapZoom = 13;
 let viewLat = 17.4425;
@@ -252,6 +259,42 @@ function signOut() {
 
 /* ── HOSPITAL STAFF DASHBOARD ─────────────────────────────────────────────── */
 
+function playAlertBeep() {
+    try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        const ctx = new Ctx();
+        [880, 1046].forEach((freq, idx) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.frequency.value = freq;
+            gain.gain.value = 0.08;
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            const t0 = ctx.currentTime + idx * 0.14;
+            osc.start(t0);
+            osc.stop(t0 + 0.11);
+        });
+    } catch (_) {}
+}
+
+function renderMilestonesAndNotes(callObj, milestoneEl, noteListEl) {
+    if (milestoneEl) {
+        const rows = callObj && Array.isArray(callObj.milestones) ? callObj.milestones : [];
+        milestoneEl.replaceChildren(...rows.map(m => {
+            const tag = el("span", `${m.state} · ${(m.at || "").slice(11, 19)}`, "step done");
+            tag.title = `${m.actor || ""} ${m.detail || ""}`.trim();
+            return tag;
+        }));
+    }
+    if (noteListEl) {
+        const notes = callObj && Array.isArray(callObj.notes) ? callObj.notes : [];
+        noteListEl.replaceChildren(...notes.slice(-8).map(n =>
+            el("div", `[${(n.at || "").slice(11, 19)}] ${n.author}: ${n.text}`, "note-row")
+        ));
+    }
+}
+
 async function loadHospital() {
     latestHospitalData = await (await api("/api/inbox")).json();
     renderHospital();
@@ -278,6 +321,51 @@ function renderHospital() {
     );
 
     const incoming = data.incoming_units || [];
+    const p1Incoming = incoming.find(u => (u.priority || "").includes("P1"));
+    const preBanner = document.querySelector("#hosp-prearrival-banner");
+    if (preBanner) {
+        preBanner.hidden = !p1Incoming;
+        if (p1Incoming) {
+            document.querySelector("#hosp-prearrival-title").textContent =
+                `${p1Incoming.unit_id} (${p1Incoming.tier}) · ${p1Incoming.priority} · ETA ${p1Incoming.eta_min ?? "—"} min`;
+            document.querySelector("#hosp-prearrival-sub").textContent =
+                `${p1Incoming.complaint || "Critical incoming patient"} → ${p1Incoming.hospital_name}`;
+        }
+    }
+
+    const capSel = document.querySelector("#hosp-cap-unit");
+    const capStatus = document.querySelector("#hosp-cap-status");
+    const edInput = document.querySelector("#hosp-ed-beds");
+    const icuInput = document.querySelector("#hosp-icu-beds");
+    const ownHospitals = (data.map_data && data.map_data.hospitals) || [];
+    if (capSel && ownHospitals.length) {
+        const prev = capSel.value;
+        capSel.replaceChildren(...ownHospitals.map(h => {
+            const opt = el("option", `${h.name} (${h.status})`);
+            opt.value = h.hospital_id;
+            return opt;
+        }));
+        if (prev && ownHospitals.some(h => h.hospital_id === prev)) capSel.value = prev;
+        const chosen = ownHospitals.find(h => h.hospital_id === capSel.value) || ownHospitals[0];
+        if (chosen && hospCapHydratedFor !== chosen.hospital_id) {
+            hospCapHydratedFor = chosen.hospital_id;
+            capStatus.value = chosen.status || "Open";
+            edInput.value = String(chosen.ed_beds_free ?? 0);
+            icuInput.value = String(chosen.icu_beds_free ?? 0);
+        }
+    }
+
+    const hospNoteCall = document.querySelector("#hosp-note-call");
+    if (hospNoteCall) {
+        const prevCall = hospNoteCall.value;
+        hospNoteCall.replaceChildren(...incoming.filter(u => u.call_id).map(u => {
+            const opt = el("option", `${u.call_id} (${u.unit_id})`);
+            opt.value = u.call_id;
+            return opt;
+        }));
+        if (prevCall && incoming.some(u => u.call_id === prevCall)) hospNoteCall.value = prevCall;
+    }
+
     hospIncomingBody.replaceChildren(...incoming.map(u => {
         const tr = document.createElement("tr");
         const complaintText = (u.priority ? u.priority + " · " : "") + (u.complaint || "Active call");
@@ -458,16 +546,26 @@ function renderOperator() {
     document.querySelector("#kpi-op-active").textContent = String(d.ambulances.filter(u => u.status !== "Available").length);
     document.querySelector("#kpi-op-hospitals").textContent = String(d.hospitals.filter(h => h.status !== "Divert").length);
     opToggleCad.textContent = d.running ? "Pause CAD" : "Resume CAD";
+    if (opToggleSim) opToggleSim.textContent = d.auto_simulate ? "Sim: Auto" : "Sim: Manual";
+
+    if (opSoundEnabled) {
+        const newP1 = activeCalls.some(c => c.priority === "P1 Critical" && !seenOpP1Calls.has(c.call_id));
+        if (newP1) playAlertBeep();
+    }
+    activeCalls.forEach(c => { if (c.priority === "P1 Critical") seenOpP1Calls.add(c.call_id); });
 
     const selCall = d.calls.find(c => c.call_id === selectedCallId);
     const selHosp = d.hospitals.find(h => h.hospital_id === (selCall && selCall.hospital_id ? selCall.hospital_id : selectedHospitalId)) || d.hospitals[0];
     if (selCall) {
-        opCallDetail.textContent = selCall.call_id + " (" + selCall.priority + ") · " + selCall.location +
-            " · Unit: " + (selCall.assigned_unit_id || "Unassigned") +
+        const ackTag = selCall.assigned_unit_id ? (selCall.acknowledged ? "Crew ACK" : "Awaiting ACK") : "Unassigned";
+        const phoneTag = selCall.caller_phone ? ` · ANI: ${selCall.caller_phone}` : "";
+        opCallDetail.textContent = selCall.call_id + " (" + selCall.priority + " · " + ackTag + ") · " + selCall.location +
+            phoneTag + " · Unit: " + (selCall.assigned_unit_id || "Unassigned") +
             " · Hospital: " + (selHosp ? selHosp.name + " (" + selHosp.exchange_mode.toUpperCase() + ")" : "Nearest");
     } else {
-        opCallDetail.textContent = "No active 112 calls. Click '+ 112 Call' to create one.";
+        opCallDetail.textContent = "No active 112 calls. Click '+ 112 Intake' to log a real emergency.";
     }
+    renderMilestonesAndNotes(selCall, document.querySelector("#op-milestones"), document.querySelector("#op-note-list"));
 
     const prevUnit = opUnitSelect.value;
     opUnitSelect.replaceChildren();
@@ -920,10 +1018,15 @@ function renderAmbulance() {
         : `Bearing ${nav.bearing_deg}° ${nav.direction} · Unit speed ${u.speed_kmh} km/h`;
 
     ambUnitHeading.textContent = call ? `${call.call_id} · ${call.priority}` : `${u.unit_id} · Standby`;
+    const ambPhone = call && call.caller_phone ? ` · Callback: ${call.caller_phone}` : "";
+    const ambAck = call ? (call.acknowledged ? " · Crew ACK" : " · Awaiting ACK") : "";
     ambCallDetail.textContent = call
-        ? `${call.complaint} · ${call.location} · Call status: ${call.status}`
+        ? `${call.complaint} · ${call.location}${ambPhone}${ambAck} · Call status: ${call.status}`
         : "No active emergency call assigned. Monitor radio or wait for 112 dispatch.";
+    renderMilestonesAndNotes(call, document.querySelector("#amb-milestones"), document.querySelector("#amb-note-list"));
 
+    const ambAckBtn = document.querySelector("#amb-ack-btn");
+    if (ambAckBtn) ambAckBtn.disabled = !call || Boolean(call.acknowledged);
     ambArrivedSceneBtn.disabled = !call || u.status !== "En Route";
     ambBeginTransportBtn.disabled = !call || (u.status !== "On Scene" && u.status !== "En Route");
     ambArrivedHospBtn.disabled = !call;
@@ -1037,7 +1140,78 @@ opMapStyle.addEventListener("change", () => {
 });
 document.querySelector("#op-refresh-hosp").addEventListener("click", () => run(() => operatorPost({action: "refresh_hospitals"})));
 document.querySelector("#op-toggle-cad").addEventListener("click", () => run(() => operatorPost({action: "toggle_cad"})));
+if (opToggleSim) opToggleSim.addEventListener("click", () => run(() => operatorPost({action: "toggle_simulation"})));
+if (opSoundToggle) {
+    opSoundToggle.addEventListener("click", () => {
+        opSoundEnabled = !opSoundEnabled;
+        opSoundToggle.textContent = opSoundEnabled ? "P1 Audio: On" : "P1 Audio: Off";
+        if (opSoundEnabled) playAlertBeep();
+    });
+}
+if (opIntakeToggle && opIntakeCard) {
+    opIntakeToggle.addEventListener("click", () => { opIntakeCard.hidden = !opIntakeCard.hidden; });
+    opIntakeCard.addEventListener("submit", ev => {
+        ev.preventDefault();
+        run(async () => {
+            await operatorPost({
+                action: "create_call",
+                caller_phone: document.querySelector("#intake-phone").value,
+                priority: document.querySelector("#intake-priority").value,
+                complaint: document.querySelector("#intake-complaint").value,
+                location: document.querySelector("#intake-location").value,
+                lat: document.querySelector("#intake-lat").value,
+                lon: document.querySelector("#intake-lon").value,
+                triage_notes: document.querySelector("#intake-notes").value,
+                auto_dispatch: document.querySelector("#intake-auto-dispatch").checked,
+            });
+            opIntakeCard.reset();
+            opIntakeCard.hidden = true;
+            statusNode.textContent = "112 incident logged and synced.";
+        });
+    });
+}
 document.querySelector("#op-new-call").addEventListener("click", () => run(() => operatorPost({action: "new_call"})));
+document.querySelector("#op-note-send").addEventListener("click", () => {
+    const inp = document.querySelector("#op-note-text");
+    const txt = inp ? inp.value.trim() : "";
+    if (!txt || !selectedCallId) return;
+    run(async () => {
+        await operatorPost({action: "add_note", call_id: selectedCallId, text: txt});
+        inp.value = "";
+    });
+});
+const hospCapSave = document.querySelector("#hosp-cap-save");
+if (hospCapSave) {
+    hospCapSave.addEventListener("click", () => run(async () => {
+        latestHospitalData = await (await api("/api/inbox/capacity", {
+            hospital_id: document.querySelector("#hosp-cap-unit").value,
+            status: document.querySelector("#hosp-cap-status").value,
+            ed_beds_free: Number(document.querySelector("#hosp-ed-beds").value || 0),
+            icu_beds_free: Number(document.querySelector("#hosp-icu-beds").value || 0),
+        })).json();
+        renderHospital();
+        statusNode.textContent = "Hospital ED status & bed capacity updated across 112 dispatch.";
+    }));
+}
+const hospCapUnit = document.querySelector("#hosp-cap-unit");
+if (hospCapUnit) {
+    hospCapUnit.addEventListener("change", () => { hospCapHydratedFor = ""; renderHospital(); });
+}
+const hospNoteSend = document.querySelector("#hosp-note-send");
+if (hospNoteSend) {
+    hospNoteSend.addEventListener("click", () => {
+        const callSel = document.querySelector("#hosp-note-call");
+        const inp = document.querySelector("#hosp-note-text");
+        if (!callSel || !callSel.value || !inp || !inp.value.trim()) return;
+        run(async () => {
+            latestHospitalData = await (await api("/api/inbox/note", {
+                call_id: callSel.value, text: inp.value.trim(),
+            })).json();
+            inp.value = "";
+            renderHospital();
+        });
+    });
+}
 document.querySelector("#op-dispatch-btn").addEventListener("click", () => run(() => operatorPost({
     action: "dispatch_nearest", call_id: selectedCallId, unit_id: opUnitSelect.value || null,
 })));
@@ -1083,7 +1257,22 @@ cadCanvas.addEventListener("wheel", ev => {
     mapZoom = Math.min(17, Math.max(4, mapZoom + (ev.deltaY < 0 ? 1 : -1)));
     drawCadMap();
 }, {passive: false});
-cadCanvas.addEventListener("mousedown", ev => { dragOrigin = {x: ev.clientX, y: ev.clientY}; dragTarget = "operator"; });
+cadCanvas.addEventListener("mousedown", ev => { dragOrigin = {x: ev.clientX, y: ev.clientY, startX: ev.clientX, startY: ev.clientY}; dragTarget = "operator"; });
+cadCanvas.addEventListener("click", ev => {
+    if (!opIntakeCard || opIntakeCard.hidden) return;
+    const rect = cadCanvas.getBoundingClientRect();
+    const scale = 256 * Math.pow(2, mapZoom);
+    const siny = Math.sin((viewLat * Math.PI) / 180);
+    const cpx = ((viewLon + 180) / 360) * scale;
+    const cpy = (0.5 - Math.log((1 + siny) / (1 - siny)) / (4 * Math.PI)) * scale;
+    const wx = cpx - rect.width / 2 + (ev.clientX - rect.left);
+    const wy = cpy - rect.height / 2 + (ev.clientY - rect.top);
+    const lon = (wx / scale) * 360 - 180;
+    const n = Math.PI - (2 * Math.PI * wy) / scale;
+    const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+    document.querySelector("#intake-lat").value = lat.toFixed(5);
+    document.querySelector("#intake-lon").value = lon.toFixed(5);
+});
 ambCanvas.addEventListener("wheel", ev => {
     ev.preventDefault();
     ambZoom = Math.min(17, Math.max(4, ambZoom + (ev.deltaY < 0 ? 1 : -1)));
@@ -1134,6 +1323,19 @@ document.querySelector("#amb-recenter").addEventListener("click", () => {
         drawAmbMap();
     }
 });
+const ambAckBtn = document.querySelector("#amb-ack-btn");
+if (ambAckBtn) ambAckBtn.addEventListener("click", () => run(() => ambulancePost({action: "acknowledge"})));
+const ambNoteSend = document.querySelector("#amb-note-send");
+if (ambNoteSend) {
+    ambNoteSend.addEventListener("click", () => {
+        const inp = document.querySelector("#amb-note-text");
+        if (!inp || !inp.value.trim()) return;
+        run(async () => {
+            await ambulancePost({action: "add_note", text: inp.value.trim()});
+            inp.value = "";
+        });
+    });
+}
 ambArrivedSceneBtn.addEventListener("click", () => run(() => ambulancePost({action: "arrived_scene"})));
 ambBeginTransportBtn.addEventListener("click", () => run(() => ambulancePost({
     action: "begin_transport", hospital_id: ambHospitalSelect.value || null,

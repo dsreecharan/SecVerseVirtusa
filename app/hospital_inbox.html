@@ -56,6 +56,28 @@
         <div class="kpi"><span class="muted">Imported / Accepted</span><strong id="kpi-hosp-accepted">0</strong></div>
       </div>
 
+      <div id="hosp-prearrival-banner" class="card alert-banner" hidden>
+        <div>
+          <p class="brand">PRE-ARRIVAL CRITICAL ACTIVATION</p>
+          <h3 id="hosp-prearrival-title">Incoming P1 emergency</h3>
+          <p id="hosp-prearrival-sub" class="muted"></p>
+        </div>
+      </div>
+
+      <div class="card dispatch-bar" id="hosp-capacity-bar">
+        <select id="hosp-cap-unit" aria-label="Hospital facility"></select>
+        <select id="hosp-cap-status" aria-label="ED Status">
+          <option value="Open">ED Open</option>
+          <option value="Busy">ED Busy</option>
+          <option value="Divert">ED Divert (Stop Intake)</option>
+        </select>
+        <label for="hosp-ed-beds">ED Beds</label>
+        <input id="hosp-ed-beds" type="number" min="0" max="999" style="min-width:5rem;width:5.5rem">
+        <label for="hosp-icu-beds">ICU Beds</label>
+        <input id="hosp-icu-beds" type="number" min="0" max="999" style="min-width:5rem;width:5.5rem">
+        <button id="hosp-cap-save" type="button" class="primary">Update ED capacity</button>
+      </div>
+
       <div class="card map-card" id="hosp-map-card">
         <div class="map-wrap">
           <canvas id="hosp-map" width="760" height="300"></canvas>
@@ -70,6 +92,11 @@
             <thead><tr><th>Unit</th><th>Tier</th><th>Status</th><th>Priority &amp; complaint</th><th>Live clinical summary</th><th>Destination</th><th>ETA</th></tr></thead>
             <tbody id="hosp-incoming-body"></tbody>
           </table>
+        </div>
+        <div class="controls" style="margin-top:10px">
+          <select id="hosp-note-call" aria-label="Incoming call"></select>
+          <input id="hosp-note-text" type="text" maxlength="240" placeholder="Send ED bay / Cath lab readiness note to crew &amp; operator">
+          <button id="hosp-note-send" type="button">Send ED note</button>
         </div>
       </article>
 
@@ -114,8 +141,39 @@
         <select id="op-map-style" aria-label="Map layer"></select>
         <button id="op-refresh-hosp" type="button">Refresh hospitals</button>
         <button id="op-toggle-cad" type="button">Pause CAD</button>
-        <button id="op-new-call" type="button" class="primary">+ 112 Call</button>
+        <button id="op-toggle-sim" type="button" class="secondary">Sim: Auto</button>
+        <button id="op-sound-toggle" type="button" class="secondary">P1 Audio: Off</button>
+        <button id="op-intake-toggle" type="button" class="primary">+ 112 Intake</button>
+        <button id="op-new-call" type="button">+ Quick Sim</button>
       </div>
+
+      <form id="op-intake-card" class="card section-block" style="margin-top:0;margin-bottom:14px" hidden>
+        <div class="toolbar" style="margin-bottom:10px">
+          <h3>New 112 Call Intake (ANI / ALI &amp; Medical Triage)</h3>
+          <span class="muted">Tip: Click the CAD map to drop exact latitude/longitude pin</span>
+        </div>
+        <div class="intake-grid">
+          <div><label for="intake-phone">Caller callback (ANI)</label><input id="intake-phone" type="tel" placeholder="+91 98XXXXXXXX"></div>
+          <div>
+            <label for="intake-priority">Triage priority</label>
+            <select id="intake-priority">
+              <option value="P1 Critical">P1 Critical (Lights &amp; Sirens)</option>
+              <option value="P2 Urgent" selected>P2 Urgent</option>
+              <option value="P3 Routine">P3 Routine</option>
+            </select>
+          </div>
+          <div><label for="intake-complaint">Chief complaint &amp; determinant</label><input id="intake-complaint" type="text" required placeholder="Chest pain / Fall / Dyspnea"></div>
+          <div><label for="intake-location">Address or landmark (ALI)</label><input id="intake-location" type="text" required placeholder="Sector, street, or junction"></div>
+          <div><label for="intake-lat">Latitude (optional / click map)</label><input id="intake-lat" type="number" step="0.00001" placeholder="17.44250"></div>
+          <div><label for="intake-lon">Longitude (optional / click map)</label><input id="intake-lon" type="number" step="0.00001" placeholder="78.38450"></div>
+        </div>
+        <label for="intake-notes" style="margin-top:8px">Pre-arrival instructions / triage notes</label>
+        <input id="intake-notes" type="text" style="width:100%" placeholder="Consciousness, breathing, bystander CPR, hazards...">
+        <div class="controls" style="margin-top:10px">
+          <label class="controls" style="margin:0"><input id="intake-auto-dispatch" type="checkbox" style="min-width:auto"> Auto-dispatch nearest suitable ambulance &amp; route</label>
+          <button id="intake-submit" type="submit" class="primary">Create 112 incident</button>
+        </div>
+      </form>
 
       <div class="operator-grid">
         <div class="op-left">
@@ -177,11 +235,17 @@
           <article class="card">
             <h3>Selected 112 incident &amp; routing</h3>
             <p id="op-call-detail" class="accent-text">Select a 112 call or hospital.</p>
+            <div id="op-milestones" class="stepper"></div>
             <div class="controls">
               <select id="op-unit-select" aria-label="Assign ambulance unit"></select>
               <button id="op-dispatch-btn" type="button" class="primary">Dispatch unit</button>
               <button id="op-route-btn" type="button">Route hospital</button>
               <button id="op-clear-btn" type="button" class="danger">Clear call</button>
+            </div>
+            <div id="op-note-list" class="note-log"></div>
+            <div class="controls" style="margin-top:8px">
+              <input id="op-note-text" type="text" maxlength="240" placeholder="Radio / CAD log note to crew &amp; ED" style="flex:1 1 200px">
+              <button id="op-note-send" type="button">Send note</button>
             </div>
           </article>
 
@@ -275,10 +339,17 @@
           <article class="card">
             <h3 id="amb-unit-heading">Active 112 assignment</h3>
             <p id="amb-call-detail" class="accent-text">No active emergency call assigned.</p>
+            <div id="amb-milestones" class="stepper"></div>
             <div class="controls">
+              <button id="amb-ack-btn" type="button">Acknowledge</button>
               <button id="amb-arrived-scene" type="button" class="primary">Arrived on scene</button>
               <button id="amb-begin-transport" type="button" class="primary">Start transport</button>
               <button id="amb-arrived-hosp" type="button">Complete / Clear</button>
+            </div>
+            <div id="amb-note-list" class="note-log"></div>
+            <div class="controls" style="margin-top:8px">
+              <input id="amb-note-text" type="text" maxlength="240" placeholder="Crew update to Operator &amp; receiving ED" style="flex:1 1 180px">
+              <button id="amb-note-send" type="button">Send note</button>
             </div>
           </article>
 
